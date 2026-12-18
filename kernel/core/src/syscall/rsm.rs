@@ -8,7 +8,7 @@
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use aster_rsm::{
-    RsmError, RsmProgram, StateError,
+    KernelModule, ModuleError, RsmError, RsmProgram, StateError,
     hooks::{self, HookError, Phase},
 };
 
@@ -22,10 +22,32 @@ use crate::{
 /// Maximum accepted artifact size, guarding against oversized user buffers.
 const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
 
+/// What a successful `LOAD` left behind.
+///
+/// Both forms are accepted for now. An *artifact* was placed and relocated by the
+/// adapter, under the obligation that a trusted producer verified it offline; a
+/// *module* is decoded, verified and compiled here, so the kernel is the one that
+/// admits it. The payload is told apart by its header, not by a flag: an artifact
+/// starts with the adapter's magic, a module with the codec's.
+enum Loaded {
+    Artifact(Arc<RsmProgram>),
+    Module(Arc<KernelModule>),
+}
+
+impl Loaded {
+    /// Returns the host counter the program reports in its statistics.
+    fn counter(&self) -> u64 {
+        match self {
+            Self::Artifact(program) => program.counter(),
+            Self::Module(module) => u64::from(module.calls32()),
+        }
+    }
+}
+
 /// The loaded program, replaced by each successful `LOAD`.
-static PROGRAM: RwLock<Option<Arc<RsmProgram>>> = RwLock::new(None);
+static PROGRAM: RwLock<Option<Arc<Loaded>>> = RwLock::new(None);
 /// The program attached to the system-call entry, if any.
-static ATTACHED: RwLock<Option<Arc<RsmProgram>>> = RwLock::new(None);
+static ATTACHED: RwLock<Option<Arc<Loaded>>> = RwLock::new(None);
 /// Total number of invocations of the attached program.
 static INVOCATIONS: AtomicU64 = AtomicU64::new(0);
 
@@ -37,7 +59,16 @@ pub(crate) fn observe(nr: u64, args: &[u64; 6]) {
     let program = ATTACHED.read().as_ref().cloned();
     if let Some(program) = program {
         INVOCATIONS.fetch_add(1, Ordering::Relaxed);
-        program.observe(nr, args);
+        match program.as_ref() {
+            Loaded::Artifact(artifact) => {
+                artifact.observe(nr, args);
+            }
+            // The module's entry takes the number alone; its own failures are the
+            // module's problem, and the observation path does not retry them.
+            Loaded::Module(module) => {
+                module.observe_syscall(nr);
+            }
+        }
     }
 }
 
@@ -107,7 +138,13 @@ fn rsm_attach_hook(id: u64, phase: u64, ctx: &Context) -> Result<SyscallReturn> 
         .as_ref()
         .cloned()
         .ok_or_else(|| Error::new(Errno::ENOENT))?;
-    hooks::attach(id, phase, program).map_err(hook_error)?;
+    let Loaded::Artifact(artifact) = program.as_ref() else {
+        // A module is verified against the host table, not against the artifact's
+        // helper ABI, so the function-hook entry points it would need do not exist
+        // yet. Refusing the request is the honest answer.
+        return_errno_with_message!(Errno::EOPNOTSUPP, "a loaded module has no hook entries");
+    };
+    hooks::attach(id, phase, Arc::clone(artifact)).map_err(hook_error)?;
     Ok(SyscallReturn::Return(0))
 }
 
@@ -186,7 +223,12 @@ fn rsm_read_state_word(address: Vaddr, ctx: &Context) -> Result<SyscallReturn> {
         .as_ref()
         .cloned()
         .ok_or_else(|| Error::new(Errno::ENOENT))?;
-    request.value = program
+    let Loaded::Artifact(artifact) = program.as_ref() else {
+        // A module's named storage is the map capability, which is not wired yet, so
+        // there is nothing to read rather than a zero to hand back.
+        return_errno_with_message!(Errno::EOPNOTSUPP, "a loaded module has no named state");
+    };
+    request.value = artifact
         .read_state_word(request.key, request.index)
         .map_err(|error| {
             Error::new(match error {
@@ -228,13 +270,26 @@ fn rsm_load(user_buf_ptr: Vaddr, user_buf_len: usize, ctx: &Context) -> Result<S
     let mut reader = user_space.reader(user_buf_ptr, user_buf_len)?;
     reader.read_fallible(&mut VmWriter::from(bytes.as_mut_slice()))?;
 
-    let program = RsmProgram::load(&bytes).map_err(|error| {
-        warn!("failed to load RSM program: {error:?}");
-        Error::new(match error {
-            RsmError::Ostd(ostd::Error::NoMemory) => Errno::ENOMEM,
-            _ => Errno::EINVAL,
-        })
-    })?;
+    // An artifact is a payload someone else verified; a module is one this kernel
+    // verifies. The header says which, and the two paths share nothing else.
+    let program = if aster_rsm::is_artifact(&bytes) {
+        Loaded::Artifact(Arc::new(RsmProgram::load(&bytes).map_err(|error| {
+            warn!("failed to load RSM program: {error:?}");
+            Error::new(match error {
+                RsmError::Ostd(ostd::Error::NoMemory) => Errno::ENOMEM,
+                _ => Errno::EINVAL,
+            })
+        })?))
+    } else {
+        Loaded::Module(Arc::new(KernelModule::load(&bytes).map_err(|error| {
+            warn!("failed to load RSM module: {error:?}");
+            Error::new(match error {
+                ModuleError::Stack => Errno::ENOMEM,
+                ModuleError::MissingEntry => Errno::ENOENT,
+                _ => Errno::EINVAL,
+            })
+        })?))
+    };
 
     let program = Arc::new(program);
     let previous = PROGRAM.write().replace(program);
