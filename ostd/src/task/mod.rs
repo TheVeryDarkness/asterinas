@@ -23,7 +23,9 @@ use processor::current_task;
 use spin::Once;
 use utils::ForceSync;
 
+mod alt_stack;
 pub use self::{
+    alt_stack::{AltStack, AltStackPanic, DEFAULT_ALT_STACK_BYTES, with_alt_stack},
     preempt::{DisabledPreemptGuard, disable_preempt, halt_cpu},
     scheduler::info::{AtomicCpuId, TaskScheduleInfo},
 };

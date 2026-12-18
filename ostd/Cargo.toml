@@ -32,6 +32,15 @@ smallvec.workspace = true
 spin.workspace = true
 zerocopy.workspace = true
 
+# Code generation for the in-kernel RSM pipeline. The pinned `no_std` fork of
+# wasmtime is named directly rather than patched in: OSDK builds the kernel from
+# a generated workspace of its own, which would not inherit `[patch.crates-io]`,
+# and the released cranelift manifests pull `regalloc2` with its default `std`
+# feature, which cannot build for a bare-metal target.
+rsm-abi.workspace = true
+cranelift-jit.workspace = true
+cranelift-module.workspace = true
+
 # The targets are chosen to prevent the generated machine code from using any
 # vector or floating-point registers.
 #

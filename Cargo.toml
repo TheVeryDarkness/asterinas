@@ -300,6 +300,15 @@ xmas-elf = "0.10.0"
 # also update it in `ostd/libs/ostd-pod/README.md`.
 zerocopy = { version = "0.8.34", features = [ "derive" ] }
 
+# Dependencies for RSM (Rust Assembly) sub-system
+rsm-abi = { git = "ssh://git@github.com/TheVeryDarkness/rssembly.git", rev = "3b2e45f018bf42ab7a1146d97a80026b44fe8da6" }
+rsm-core = { git = "ssh://git@github.com/TheVeryDarkness/rssembly.git", rev = "3b2e45f018bf42ab7a1146d97a80026b44fe8da6" }
+rsm-interpreter = { git = "ssh://git@github.com/TheVeryDarkness/rssembly.git", rev = "3b2e45f018bf42ab7a1146d97a80026b44fe8da6" }
+rsm-verifier = { git = "ssh://git@github.com/TheVeryDarkness/rssembly.git", rev = "3b2e45f018bf42ab7a1146d97a80026b44fe8da6", default-features = false }
+rsm-jit = { git = "ssh://git@github.com/TheVeryDarkness/rssembly.git", rev = "3b2e45f018bf42ab7a1146d97a80026b44fe8da6", default-features = false }
+cranelift-jit = { git = "https://github.com/TheVeryDarkness/wasmtime.git", rev = "84efc60808def18fa45f7d8aee9eb70cbcc15aa0", default-features = false }
+cranelift-module = { git = "https://github.com/TheVeryDarkness/wasmtime.git", rev = "84efc60808def18fa45f7d8aee9eb70cbcc15aa0", default-features = false }
+
 # Proc-macro dependencies
 proc-macro2 = { version = "1.0.95", features = ["span-locations"] }
 quote = "1.0.35"
