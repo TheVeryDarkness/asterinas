@@ -5,6 +5,7 @@
   hostPlatform,
   dir,
   testPlatform ? "asterinas",
+  rsmModuleDir ? null,
   extraAttrs ? { },
   extraBuildInputs ? [ ],
 }:
@@ -22,6 +23,11 @@ stdenv.mkDerivation (
 
     HOST_PLATFORM = "${hostPlatform.system}";
     TEST_PLATFORM = "${testPlatform}";
+
+    # Modules for the RSM test, when the caller supplied a directory of them.
+    # The test skips its module half without it, so the derivation stays
+    # buildable without an RSM toolchain on the host.
+    RSM_MODULE_DIR = if rsmModuleDir == null then "" else "${rsmModuleDir}";
 
     CC = "${stdenv.cc.targetPrefix}cc";
 

@@ -7,6 +7,7 @@
   conformanceTestWorkDir ? "/tmp",
   conformanceTestSelector ? "",
   regressionTestPlatform ? "asterinas",
+  rsmModuleDir ? null,
   dnsServer ? "none",
   smp ? 1,
   initramfsCompressed ? true,
@@ -40,7 +41,10 @@ rec {
     workDir = conformanceTestWorkDir;
     testSelector = conformanceTestSelector;
   };
-  regression = pkgs.callPackage ./regression { testPlatform = regressionTestPlatform; };
+  regression = pkgs.callPackage ./regression {
+    inherit rsmModuleDir;
+    testPlatform = regressionTestPlatform;
+  };
 
   initramfs = pkgs.callPackage ./initramfs.nix {
     inherit busybox;

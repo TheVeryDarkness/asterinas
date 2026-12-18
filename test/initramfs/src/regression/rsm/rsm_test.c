@@ -127,11 +127,39 @@ static const unsigned long artifact_len = sizeof(artifact);
 #define RSM_CMD_ATTACH 1
 #define RSM_CMD_DETACH 2
 
+// The module the test loads, when the build provided one.
+//
+// It is not checked in: the format is still moving, so `RSM_MODULE_DIR` names a
+// directory the RSM toolchain produced and the Makefile copies the files beside
+// this binary. Without it the kernel's own placement path is exercised with the
+// built-in artifact below, which is what keeps this test meaningful everywhere.
+#define MODULE_PATH "./observer.rsm"
+
+// Loads the module at `path` through `SYS_RSM`. Returns the syscall result, or -1
+// when the file is absent or empty.
+static long load_module_file(const char *path)
+{
+    int fd = open(path, O_RDONLY);
+    if (fd < 0)
+        return -1;
+    static char buffer[64 * 1024];
+    ssize_t len = read(fd, buffer, sizeof(buffer));
+    close(fd);
+    if (len <= 0)
+        return -1;
+    return syscall(SYS_RSM, RSM_CMD_LOAD, buffer, (size_t)len);
+}
+
 int main(void)
 {
-    if (syscall(SYS_RSM, RSM_CMD_LOAD, artifact, artifact_len) < 0) {
-        perror("RSM_LOAD");
-        return 1;
+    if (load_module_file(MODULE_PATH) == 0) {
+        puts("rsm: loaded the module from ./observer.rsm");
+    } else {
+        puts("rsm: no observer.rsm, loading the built-in artifact");
+        if (syscall(SYS_RSM, RSM_CMD_LOAD, artifact, artifact_len) < 0) {
+            perror("RSM_LOAD");
+            return 1;
+        }
     }
     if (syscall(SYS_RSM, RSM_CMD_ATTACH) < 0) {
         perror("RSM_ATTACH");

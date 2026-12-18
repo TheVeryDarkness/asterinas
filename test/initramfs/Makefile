@@ -12,6 +12,8 @@ ENABLE_REGRESSION_TEST ?= false
 # - asterinas: Define both `__asterinas__` and `__linux__`. Tests may fail in Linux.
 # - linux: Define only `__linux__`. Tests may fail in Asterinas.
 REGRESSION_TEST_PLATFORM ?= asterinas
+# A directory of `.rsm` modules for the RSM test, or empty to skip its module half.
+RSM_MODULE_DIR ?=
 DNS_SERVER ?= none
 # Set Nix's cached tarballs to be live for a longer period of time (30 days) to avoid network traffics.
 # Nix's default value is rather small (1 hour or 3600 seconds).
@@ -51,6 +53,12 @@ ifeq ($(VERBOSE), 0)
 NIX_QUIET = --quiet -Q
 endif
 
+ifeq ($(RSM_MODULE_DIR),)
+RSM_MODULE_NIX_ARG := --arg rsmModuleDir null
+else
+RSM_MODULE_NIX_ARG := --arg rsmModuleDir $(abspath $(RSM_MODULE_DIR))
+endif
+
 BOOT_IMAGE_NIX_ARGS := \
 	--tarball-ttl $(NIXPKGS_CACHE_TTL) \
 	--argstr target $(TARGET_ARCH) \
@@ -62,6 +70,7 @@ BOOT_IMAGE_NIX_ARGS := \
 	--argstr conformanceTestWorkDir $(CONFORMANCE_TEST_WORKDIR) \
 	--argstr conformanceTestSelector "$(CONFORMANCE_TEST_SELECTOR)" \
 	--argstr regressionTestPlatform $(REGRESSION_TEST_PLATFORM) \
+	$(RSM_MODULE_NIX_ARG) \
 	--argstr dnsServer ${DNS_SERVER} \
 	--arg smp $(SMP)
 

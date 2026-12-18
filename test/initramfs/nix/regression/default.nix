@@ -4,6 +4,7 @@
   stdenv,
   callPackage,
   testPlatform ? "asterinas",
+  rsmModuleDir ? null,
 }:
 let
   scripts = lib.fileset.toSource {
@@ -11,7 +12,7 @@ let
     fileset = lib.fileset.fileFilter (file: file.hasExt "sh") ./../../src/regression/scripts;
   };
 
-  commonArgs = { inherit testPlatform; };
+  commonArgs = { inherit rsmModuleDir testPlatform; };
   commonBuild = dir: callPackage ./common.nix (commonArgs // { inherit dir; });
 
   subDirs = [
