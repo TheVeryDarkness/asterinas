@@ -17,6 +17,7 @@ pub mod fault;
 pub mod frame;
 pub mod heap;
 pub mod io;
+pub mod jit_heap;
 pub mod jit_host;
 pub mod jit_image;
 pub mod jit_memory;

@@ -1281,7 +1281,7 @@ dependencies = [
 [[package]]
 name = "intern-tree"
 version = "0.1.0"
-source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=3b2e45f018bf42ab7a1146d97a80026b44fe8da6#3b2e45f018bf42ab7a1146d97a80026b44fe8da6"
+source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=2e6e0547afbe1471a0799383ba0885d46b12cdd8#2e6e0547afbe1471a0799383ba0885d46b12cdd8"
 dependencies = [
  "hashbrown 0.16.1",
  "index_vec",
@@ -1291,7 +1291,7 @@ dependencies = [
 [[package]]
 name = "intern-tree-derive"
 version = "0.1.0"
-source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=3b2e45f018bf42ab7a1146d97a80026b44fe8da6#3b2e45f018bf42ab7a1146d97a80026b44fe8da6"
+source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=2e6e0547afbe1471a0799383ba0885d46b12cdd8#2e6e0547afbe1471a0799383ba0885d46b12cdd8"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2021,12 +2021,12 @@ checksum = "8188909339ccc0c68cfb5a04648313f09621e8b87dc03095454f1a11f6c5d436"
 [[package]]
 name = "rsm-abi"
 version = "0.1.0"
-source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=3b2e45f018bf42ab7a1146d97a80026b44fe8da6#3b2e45f018bf42ab7a1146d97a80026b44fe8da6"
+source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=2e6e0547afbe1471a0799383ba0885d46b12cdd8#2e6e0547afbe1471a0799383ba0885d46b12cdd8"
 
 [[package]]
 name = "rsm-core"
 version = "0.1.0"
-source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=3b2e45f018bf42ab7a1146d97a80026b44fe8da6#3b2e45f018bf42ab7a1146d97a80026b44fe8da6"
+source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=2e6e0547afbe1471a0799383ba0885d46b12cdd8#2e6e0547afbe1471a0799383ba0885d46b12cdd8"
 dependencies = [
  "arrayvec",
  "either",
@@ -2044,7 +2044,7 @@ dependencies = [
 [[package]]
 name = "rsm-derive"
 version = "0.1.0"
-source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=3b2e45f018bf42ab7a1146d97a80026b44fe8da6#3b2e45f018bf42ab7a1146d97a80026b44fe8da6"
+source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=2e6e0547afbe1471a0799383ba0885d46b12cdd8#2e6e0547afbe1471a0799383ba0885d46b12cdd8"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2054,7 +2054,7 @@ dependencies = [
 [[package]]
 name = "rsm-host"
 version = "0.1.0"
-source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=3b2e45f018bf42ab7a1146d97a80026b44fe8da6#3b2e45f018bf42ab7a1146d97a80026b44fe8da6"
+source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=2e6e0547afbe1471a0799383ba0885d46b12cdd8#2e6e0547afbe1471a0799383ba0885d46b12cdd8"
 dependencies = [
  "hashbrown 0.16.1",
  "rsm-core",
@@ -2077,7 +2077,7 @@ dependencies = [
 [[package]]
 name = "rsm-jit"
 version = "0.1.0"
-source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=3b2e45f018bf42ab7a1146d97a80026b44fe8da6#3b2e45f018bf42ab7a1146d97a80026b44fe8da6"
+source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=2e6e0547afbe1471a0799383ba0885d46b12cdd8#2e6e0547afbe1471a0799383ba0885d46b12cdd8"
 dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
@@ -2098,7 +2098,7 @@ dependencies = [
 [[package]]
 name = "rsm-machine"
 version = "0.1.0"
-source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=3b2e45f018bf42ab7a1146d97a80026b44fe8da6#3b2e45f018bf42ab7a1146d97a80026b44fe8da6"
+source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=2e6e0547afbe1471a0799383ba0885d46b12cdd8#2e6e0547afbe1471a0799383ba0885d46b12cdd8"
 dependencies = [
  "index_vec",
  "rsm-core",
@@ -2108,12 +2108,12 @@ dependencies = [
 [[package]]
 name = "rsm-map"
 version = "0.1.0"
-source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=3b2e45f018bf42ab7a1146d97a80026b44fe8da6#3b2e45f018bf42ab7a1146d97a80026b44fe8da6"
+source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=2e6e0547afbe1471a0799383ba0885d46b12cdd8#2e6e0547afbe1471a0799383ba0885d46b12cdd8"
 
 [[package]]
 name = "rsm-metadata"
 version = "0.1.0"
-source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=3b2e45f018bf42ab7a1146d97a80026b44fe8da6#3b2e45f018bf42ab7a1146d97a80026b44fe8da6"
+source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=2e6e0547afbe1471a0799383ba0885d46b12cdd8#2e6e0547afbe1471a0799383ba0885d46b12cdd8"
 dependencies = [
  "rsm-core",
  "rsm-derive",
@@ -2123,7 +2123,7 @@ dependencies = [
 [[package]]
 name = "rsm-util-macros"
 version = "0.1.0"
-source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=3b2e45f018bf42ab7a1146d97a80026b44fe8da6#3b2e45f018bf42ab7a1146d97a80026b44fe8da6"
+source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=2e6e0547afbe1471a0799383ba0885d46b12cdd8#2e6e0547afbe1471a0799383ba0885d46b12cdd8"
 dependencies = [
  "heck",
  "proc-macro2",
@@ -2134,7 +2134,7 @@ dependencies = [
 [[package]]
 name = "rsm-verifier"
 version = "0.1.0"
-source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=3b2e45f018bf42ab7a1146d97a80026b44fe8da6#3b2e45f018bf42ab7a1146d97a80026b44fe8da6"
+source = "git+ssh://git@github.com/TheVeryDarkness/rssembly.git?rev=2e6e0547afbe1471a0799383ba0885d46b12cdd8#2e6e0547afbe1471a0799383ba0885d46b12cdd8"
 dependencies = [
  "index_vec",
  "intern-tree",

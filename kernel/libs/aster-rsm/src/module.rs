@@ -15,8 +15,11 @@
 use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU32, Ordering};
 
-use ostd::mm::jit_memory::KernelJitMemory;
-use rsm_core::api::{ApiFuncId, OrdinaryApiFnId, standard_host_config};
+use ostd::mm::{
+    jit_heap::{JitHeap, heap_allocate, heap_deallocate, heap_read_byte, heap_write_byte},
+    jit_memory::KernelJitMemory,
+};
+use rsm_core::api::{ApiFuncId, HeapApiFnId, OrdinaryApiFnId, standard_host_config};
 use rsm_jit::{
     InvocationLimits, JitCallError, JitEngine, JitHostHelper, JitHostRegistry, JitHostSignature,
     JitHostType, JitLoadError, JitPlatform, JitValue, SharedModule,
@@ -245,6 +248,60 @@ fn kernel_registry(
         ostd::mm::jit_host::time_ns(),
     )
     .map_err(|_| ModuleError::Link)?;
+
+    // The heap belongs to the module, not to an invocation: a block stays live across
+    // calls, so the object is created once here and every heap capability shares it.
+    let heap = Arc::new(JitHeap::new());
+    for (operation, signature, handler) in [
+        (
+            HeapApiFnId::Alloc,
+            JitHostSignature::new(
+                alloc::vec![JitHostType::Usize, JitHostType::Usize],
+                JitHostType::Pointer,
+            ),
+            heap_allocate(Arc::clone(&heap)),
+        ),
+        (
+            HeapApiFnId::Dealloc,
+            JitHostSignature::new(
+                alloc::vec![JitHostType::Pointer, JitHostType::Usize, JitHostType::Usize],
+                JitHostType::Unit,
+            ),
+            heap_deallocate(Arc::clone(&heap)),
+        ),
+    ] {
+        let helper = JitHostHelper::from_abi(signature.map_err(|_| ModuleError::Link)?, handler)
+            .map_err(|_| ModuleError::Link)?;
+        registry
+            .register_heap_helper(operation, helper)
+            .map_err(|_| ModuleError::Link)?;
+    }
+
+    // Reaching a block's bytes is an ordinary slot: the pointer plus an offset.
+    for (id, signature, handler) in [
+        (
+            11,
+            JitHostSignature::new(
+                alloc::vec![JitHostType::Pointer, JitHostType::Usize, JitHostType::U8],
+                JitHostType::Bool,
+            ),
+            heap_write_byte(Arc::clone(&heap)),
+        ),
+        (
+            12,
+            JitHostSignature::new(
+                alloc::vec![JitHostType::Pointer, JitHostType::Usize],
+                JitHostType::U32,
+            ),
+            heap_read_byte(Arc::clone(&heap)),
+        ),
+    ] {
+        let helper = JitHostHelper::from_abi(signature.map_err(|_| ModuleError::Link)?, handler)
+            .map_err(|_| ModuleError::Link)?;
+        registry
+            .register_api(ApiFuncId::Ordinary(OrdinaryApiFnId(id)), helper)
+            .map_err(|_| ModuleError::Link)?;
+    }
 
     for (id, helper) in [
         (0, JitHostHelper::CounterU32(calls32)),
