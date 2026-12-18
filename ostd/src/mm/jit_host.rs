@@ -130,19 +130,40 @@ pub fn clear() {
     LOG.lock().clear();
 }
 
-/// Builds the logging capability: one bounded handler that appends to the ring.
+/// Appends the module bytes a capability was handed to the ring.
 ///
-/// The handler is the `rsm_printk_bytes(ptr, len)` slot. The module names its own
-/// bytes, so the address is the module's to compute: the verifier's borrow
-/// discipline is what says those bytes are live, which is the same trust the
-/// artifact trampoline extends to the same slot. The check here refuses a range
-/// that is not kernel memory at all, so a wild address cannot make the kernel
-/// read inside some other address space, and the length is capped before the
-/// range is formed so the bound applies to what the ring must accept rather than
-/// to what the module asked for.
+/// The verifier's borrow discipline is what says the bytes are live; the check here
+/// refuses a range that is not kernel memory at all, so a wild address cannot make the
+/// kernel read inside some other address space, and the length is capped before the
+/// range is formed so the bound applies to what the ring must accept rather than to
+/// what the module asked for. Each call appends one line.
+fn append_module_bytes(address: *const u8, requested: usize) -> Result<(), JitHostError> {
+    let length = requested.min(MAX_MESSAGE_BYTES);
+    if length == 0 {
+        return Ok(());
+    }
+    let start = address as usize;
+    let Some(end) = start.checked_add(length) else {
+        return Err(JitHostError::BadArgument);
+    };
+    if !KERNEL_VADDR_RANGE.contains(&start) || !KERNEL_VADDR_RANGE.contains(&(end - 1)) {
+        return Err(JitHostError::BadArgument);
+    }
+
+    // SAFETY: the verifier's borrow discipline says the pointer names `length` live
+    // bytes, and the range was just checked to lie in kernel memory. The bytes are only
+    // read, and only for this call.
+    let bytes = unsafe { slice::from_raw_parts(address, length) };
+    append(bytes);
+    append(b"\n");
+    Ok(())
+}
+
+/// Builds the byte-logging capability: `rsm_printk_bytes(ptr, len)` (ordinary API 3).
 ///
-/// Each call appends one line — the bytes, then a newline — which is the shape
-/// `/proc/rsm/log` is read in.
+/// The module names its own bytes, so the address is the module's to compute. This is
+/// the capability a module uses when what it has is data — digits, a buffer — rather
+/// than text it can spell in its own image.
 pub fn log_bytes() -> BoundedHandler {
     let handler = |arguments: &[JitHostArgument<'_>]| -> Result<JitValue, JitHostError> {
         let [
@@ -153,24 +174,7 @@ pub fn log_bytes() -> BoundedHandler {
             return Err(JitHostError::BadArgument);
         };
 
-        let length = (*requested).min(MAX_MESSAGE_BYTES);
-        if length == 0 {
-            return Ok(JitValue::Unit);
-        }
-        let start = *address as usize;
-        let Some(end) = start.checked_add(length) else {
-            return Err(JitHostError::BadArgument);
-        };
-        if !KERNEL_VADDR_RANGE.contains(&start) || !KERNEL_VADDR_RANGE.contains(&(end - 1)) {
-            return Err(JitHostError::BadArgument);
-        }
-
-        // SAFETY: the verifier's borrow discipline says the module's pointer names
-        // `length` live bytes, and the range was just checked to lie in kernel memory.
-        // The bytes are only read, and only for this call.
-        let bytes = unsafe { slice::from_raw_parts(*address, length) };
-        append(bytes);
-        append(b"\n");
+        append_module_bytes(*address, *requested)?;
         Ok(JitValue::Unit)
     };
 
@@ -181,14 +185,34 @@ pub fn log_bytes() -> BoundedHandler {
     unsafe { BoundedHandler::new(LOG_STACK_BYTES, handler) }
 }
 
+/// Builds the text-logging capability: `rsm_printk(&str)` (ordinary API 2).
+///
+/// The same ring and the same check as [`log_bytes`]; what differs is how the module
+/// names the bytes. A `&str` arrives as an address and a byte count, so nothing about
+/// it has to be interpreted here.
+pub fn log_text() -> BoundedHandler {
+    let handler = |arguments: &[JitHostArgument<'_>]| -> Result<JitValue, JitHostError> {
+        let [JitHostArgument::Text { address, len_bytes }] = arguments else {
+            return Err(JitHostError::BadArgument);
+        };
+
+        append_module_bytes(*address, *len_bytes)?;
+        Ok(JitValue::Unit)
+    };
+
+    // SAFETY: as `log_bytes` — the handler decodes one borrowed pair and appends it,
+    // with no recursion, no re-entry and no allocation.
+    unsafe { BoundedHandler::new(LOG_STACK_BYTES, handler) }
+}
+
 /// Builds the clock capability: `get_kernel_time_ns()` (ordinary API 1).
 ///
 /// The handler takes no arguments and answers the monotonic time since boot in
-/// nanoseconds, which is what a module times its own work with. It reads no
-/// module memory, so the only contract to state is the stack one.
+/// nanoseconds, which is what a module times its own work with. It reads no module
+/// memory, so the only contract to state is the stack one.
 pub fn time_ns() -> BoundedHandler {
-    // SAFETY: the handler reads a static and the time-stamp counter; its frames
-    // are a load, a multiply and a shift, well inside `TIME_STACK_BYTES`.
+    // SAFETY: the handler reads a static and the time-stamp counter; its frames are a
+    // load, a multiply and a shift, well inside `TIME_STACK_BYTES`.
     unsafe {
         BoundedHandler::new(TIME_STACK_BYTES, |_| {
             Ok(JitValue::U64(monotonic_nanoseconds()))
@@ -198,10 +222,10 @@ pub fn time_ns() -> BoundedHandler {
 
 /// Returns the monotonic time since boot in nanoseconds.
 ///
-/// On x86-64 the TSC is scaled by a ratio cached on first use, so a reading costs
-/// a multiply and a shift instead of a 128-bit division. Other architectures fall
-/// back to jiffies, whose resolution is far coarser: timing code that needs
-/// sub-millisecond resolution is only meaningful on x86-64.
+/// On x86-64 the TSC is scaled by a ratio cached on first use, so a reading costs a
+/// multiply and a shift instead of a 128-bit division. Other architectures fall back to
+/// jiffies, whose resolution is far coarser: timing code that needs sub-millisecond
+/// resolution is only meaningful on x86-64.
 pub fn monotonic_nanoseconds() -> u64 {
     #[cfg(target_arch = "x86_64")]
     {
@@ -221,9 +245,9 @@ pub fn monotonic_nanoseconds() -> u64 {
             cached
         };
 
-        // The product keeps 32 fractional bits of the TSC-to-nanosecond ratio,
-        // so the shift is the conversion. It cannot overflow for any TSC value
-        // a boot reaches within decades.
+        // The product keeps 32 fractional bits of the TSC-to-nanosecond ratio, so the
+        // shift is the conversion. It cannot overflow for any TSC value a boot reaches
+        // within decades.
         let nanoseconds = (u128::from(crate::arch::read_tsc()) * u128::from(scale)) >> 32;
         u64::try_from(nanoseconds).unwrap_or(u64::MAX)
     }

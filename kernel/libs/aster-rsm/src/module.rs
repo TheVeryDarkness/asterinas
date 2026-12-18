@@ -225,6 +225,12 @@ fn kernel_registry(
     // handler runs. The *signatures* stay this table's decision, so the two halves meet
     // here, and a handler that does not match the catalog is refused by
     // `register_api` instead of at the module's call site.
+    let log_text = JitHostHelper::from_abi(
+        JitHostSignature::new(alloc::vec![JitHostType::Text], JitHostType::Unit)
+            .map_err(|_| ModuleError::Link)?,
+        ostd::mm::jit_host::log_text(),
+    )
+    .map_err(|_| ModuleError::Link)?;
     let log = JitHostHelper::from_abi(
         JitHostSignature::new(
             alloc::vec![JitHostType::Pointer, JitHostType::Usize],
@@ -243,6 +249,7 @@ fn kernel_registry(
     for (id, helper) in [
         (0, JitHostHelper::CounterU32(calls32)),
         (1, clock),
+        (2, log_text),
         (3, log),
     ] {
         registry
