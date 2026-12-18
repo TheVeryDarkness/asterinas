@@ -30,6 +30,15 @@ pub const INTERFACE_VERSION: u32 = 2;
 
 const MAGIC: &[u8; 8] = b"RSMPIC\0\0";
 
+/// Returns whether `bytes` carry the artifact header.
+///
+/// The loader accepts two payloads: an artifact this adapter places, and a module
+/// the kernel verifies and compiles itself. The two are told apart by this header,
+/// which is the artifact's own magic rather than a length or a guess.
+pub fn is_artifact(bytes: &[u8]) -> bool {
+    bytes.starts_with(MAGIC)
+}
+
 /// The x86-64 relocation encodings an artifact can contain.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RelocKind {

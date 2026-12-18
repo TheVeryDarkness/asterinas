@@ -9,6 +9,12 @@ edition.workspace = true
 inventory.workspace = true
 ostd = { workspace = true, optional = true }
 
+rsm-abi.workspace = true
+rsm-core.workspace = true
+# rsm-interpreter.workspace = true
+rsm-verifier.workspace = true
+rsm-jit.workspace = true
+
 [features]
 # The `ostd` feature enables the program loader and trampoline, which place and
 # invoke code through OSTD. The pure decoding and relocation logic stays

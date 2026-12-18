@@ -9,14 +9,11 @@ use core::sync::atomic::{AtomicU64, Ordering};
 use ostd::mm::{
     ExecutableProgram,
     callback::rsm::{HelperAbi, HelperCall, HostHelpers, NativeCallbacks, NativeStackBounds},
+    jit_host::{MAX_MESSAGE_BYTES, append},
     native_heap::NativeHeapInvocation,
 };
 
-use crate::{
-    log::{MAX_MESSAGE_BYTES, append},
-    program::ProgramMemory,
-    state::ProgramState,
-};
+use crate::{program::ProgramMemory, state::ProgramState};
 
 /// The callback cookie and borrowed program resources for one native invocation.
 #[repr(transparent)]
@@ -86,7 +83,7 @@ impl HostHelpers for Invocation<'_> {
             HelperCall::Counter => {
                 Some(self.counter.fetch_add(1, Ordering::Relaxed).wrapping_add(1))
             }
-            HelperCall::TimeNs => Some(monotonic_nanoseconds()),
+            HelperCall::TimeNs => Some(ostd::mm::jit_host::monotonic_nanoseconds()),
             HelperCall::Log(bytes) => {
                 if !bytes.is_empty() {
                     append(bytes);
@@ -163,46 +160,5 @@ impl HostHelpers for Invocation<'_> {
                 )
             }
         }
-    }
-}
-
-/// Returns the monotonic time since boot in nanoseconds.
-///
-/// Programs use this to time their own work without leaving the extension.
-/// On x86-64 the TSC is scaled by a ratio cached on first use, so a call costs
-/// a multiply and a shift instead of a 128-bit division. Other architectures
-/// fall back to jiffies, whose resolution is far coarser: timing code that
-/// needs sub-millisecond resolution is only meaningful on x86-64.
-fn monotonic_nanoseconds() -> u64 {
-    #[cfg(target_arch = "x86_64")]
-    {
-        /// `(1e9 << 32) / tsc_frequency`, computed once.
-        static TSC_TO_NANOSECONDS: AtomicU64 = AtomicU64::new(0);
-
-        let cached = TSC_TO_NANOSECONDS.load(Ordering::Relaxed);
-        let scale = if cached == 0 {
-            let frequency = ostd::arch::tsc_freq();
-            if frequency == 0 {
-                return 0;
-            }
-            let computed = ((1_000_000_000u128 << 32) / u128::from(frequency)) as u64;
-            TSC_TO_NANOSECONDS.store(computed, Ordering::Relaxed);
-            computed
-        } else {
-            cached
-        };
-
-        // The product keeps 32 fractional bits of the TSC-to-nanosecond ratio,
-        // so the shift is the conversion. It cannot overflow for any TSC value
-        // a boot reaches within decades.
-        let nanoseconds = (u128::from(ostd::arch::read_tsc()) * u128::from(scale)) >> 32;
-        u64::try_from(nanoseconds).unwrap_or(u64::MAX)
-    }
-
-    #[cfg(not(target_arch = "x86_64"))]
-    {
-        ostd::timer::Jiffies::elapsed()
-            .as_u64()
-            .saturating_mul(1_000_000)
     }
 }

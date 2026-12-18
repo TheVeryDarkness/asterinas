@@ -21,7 +21,7 @@ pub mod abi;
 pub mod artifact;
 pub mod hooks;
 #[cfg(feature = "ostd")]
-pub mod log;
+pub mod module;
 #[cfg(feature = "ostd")]
 pub mod program;
 pub mod reloc;
@@ -33,7 +33,10 @@ pub mod trampoline;
 pub use abi::{AbiScalar, ExecContext, NativeEntry, TrapRecord};
 pub use artifact::{
     Artifact, DecodeError, Entry, INTERFACE_VERSION, RelocKind, RelocTarget, Relocation,
+    is_artifact,
 };
+#[cfg(feature = "ostd")]
+pub use module::{KernelModule, KernelPlatform, ModuleError};
 #[cfg(feature = "ostd")]
 pub use program::{RsmError, RsmProgram};
 pub use reloc::{RelocateError, apply_relocations};

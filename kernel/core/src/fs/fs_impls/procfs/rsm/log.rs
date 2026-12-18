@@ -2,7 +2,7 @@
 
 //! Exposes the RSM message log at `/proc/rsm/log`.
 
-use aster_rsm::log::{LOG_CAPACITY_BYTES, clear, snapshot};
+use ostd::mm::jit_host::{LOG_CAPACITY_BYTES, clear, snapshot};
 
 use crate::{
     fs::{
