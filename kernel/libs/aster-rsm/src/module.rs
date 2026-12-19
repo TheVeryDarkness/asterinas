@@ -16,7 +16,7 @@ use alloc::sync::Arc;
 use core::sync::atomic::{AtomicU32, Ordering};
 
 use ostd::mm::{
-    jit_heap::{JitHeap, heap_allocate, heap_deallocate, heap_read_byte, heap_write_byte},
+    jit_heap::{JitHeap, heap_allocate, heap_deallocate},
     jit_memory::KernelJitMemory,
 };
 use rsm_core::api::{ApiFuncId, HeapApiFnId, OrdinaryApiFnId, standard_host_config};
@@ -266,31 +266,11 @@ fn kernel_registry(
             .map_err(|_| ModuleError::Link)?;
     }
 
-    // Reaching a block's bytes is an ordinary slot: the pointer plus an offset.
-    for (id, signature, handler) in [
-        (
-            11,
-            JitHostSignature::new(
-                alloc::vec![JitHostType::Pointer, JitHostType::Usize, JitHostType::U8],
-                JitHostType::Bool,
-            ),
-            heap_write_byte(Arc::clone(&heap)),
-        ),
-        (
-            12,
-            JitHostSignature::new(
-                alloc::vec![JitHostType::Pointer, JitHostType::Usize],
-                JitHostType::U32,
-            ),
-            heap_read_byte(Arc::clone(&heap)),
-        ),
-    ] {
-        let helper = JitHostHelper::from_abi(signature.map_err(|_| ModuleError::Link)?, handler)
-            .map_err(|_| ModuleError::Link)?;
-        registry
-            .register_api(ApiFuncId::Ordinary(OrdinaryApiFnId(id)), helper)
-            .map_err(|_| ModuleError::Link)?;
-    }
+    // The module reaches the bytes of a block through its own verified code, not through
+    // this table: an allocator hands back a `*mut u8`, and turning that into a reference is
+    // the module's claim to make (a proven `deref_raw`). A host-side peek and poke would
+    // have to trust that the bytes still spell the type the module last put there, which
+    // neither side can know here.
 
     for (id, helper) in [
         (0, JitHostHelper::CounterU32(calls32)),

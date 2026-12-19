@@ -32,12 +32,6 @@ pub const MAX_BLOCKS: usize = 128;
 /// Native stack charged for one heap call.
 const HEAP_STACK_BYTES: usize = 1024;
 
-/// The answer [`heap_read_byte`] gives for an address or offset it refuses.
-///
-/// Distinct from every byte value, which is what lets a module tell a real `0xff`
-/// from a refusal.
-pub const READ_REFUSED: u32 = 0x100;
-
 struct Block {
     size: usize,
     align: usize,
@@ -117,33 +111,6 @@ impl JitHeap {
         unsafe { alloc::alloc::dealloc(ptr::with_exposed_provenance_mut(address), layout) };
         true
     }
-
-    /// Returns the live block `address` names, if it is live and `offset` is inside it.
-    fn block_at(&self, address: usize, offset: usize) -> Option<(usize, usize)> {
-        let state = self.state.lock();
-        let block = state.blocks.get(&address)?;
-        if offset >= block.size {
-            return None;
-        }
-        Some((address, block.size))
-    }
-
-    /// Writes one byte of a live block, or reports that the address is not one.
-    fn write_byte(&self, address: usize, offset: usize, value: u8) -> bool {
-        let Some((base, _)) = self.block_at(address, offset) else {
-            return false;
-        };
-        // SAFETY: `block_at` proved `base + offset` is inside a live block this heap owns.
-        unsafe { ptr::with_exposed_provenance_mut::<u8>(base + offset).write(value) };
-        true
-    }
-
-    /// Reads one byte of a live block, or reports that the address is not one.
-    fn read_byte(&self, address: usize, offset: usize) -> Option<u8> {
-        let (base, _) = self.block_at(address, offset)?;
-        // SAFETY: `block_at` proved `base + offset` is inside a live block this heap owns.
-        Some(unsafe { ptr::with_exposed_provenance::<u8>(base + offset).read() })
-    }
 }
 
 impl Drop for JitHeap {
@@ -202,45 +169,5 @@ pub fn heap_deallocate(heap: Arc<JitHeap>) -> BoundedHandler {
     };
 
     // SAFETY: as `heap_allocate` — a record lookup and one allocator call.
-    unsafe { BoundedHandler::new(HEAP_STACK_BYTES, handler) }
-}
-
-/// Builds the byte-write capability: `heap_write_byte(ptr, offset, value) -> bool`.
-pub fn heap_write_byte(heap: Arc<JitHeap>) -> BoundedHandler {
-    let handler = move |arguments: &[JitHostArgument<'_>]| -> Result<JitValue, JitHostError> {
-        let [
-            JitHostArgument::Pointer(address),
-            JitHostArgument::Scalar(JitValue::Usize(offset)),
-            JitHostArgument::Scalar(JitValue::U8(value)),
-        ] = arguments
-        else {
-            return Err(JitHostError::BadArgument);
-        };
-        Ok(JitValue::Bool(heap.write_byte(
-            *address as usize,
-            *offset,
-            *value,
-        )))
-    };
-
-    // SAFETY: one record lookup and one byte write; no recursion, no allocation.
-    unsafe { BoundedHandler::new(HEAP_STACK_BYTES, handler) }
-}
-
-/// Builds the byte-read capability: `heap_read_byte(ptr, offset) -> u32`.
-pub fn heap_read_byte(heap: Arc<JitHeap>) -> BoundedHandler {
-    let handler = move |arguments: &[JitHostArgument<'_>]| -> Result<JitValue, JitHostError> {
-        let [
-            JitHostArgument::Pointer(address),
-            JitHostArgument::Scalar(JitValue::Usize(offset)),
-        ] = arguments
-        else {
-            return Err(JitHostError::BadArgument);
-        };
-        let value = heap.read_byte(*address as usize, *offset);
-        Ok(JitValue::U32(value.map_or(READ_REFUSED, u32::from)))
-    };
-
-    // SAFETY: one record lookup and one byte read; no recursion, no allocation.
     unsafe { BoundedHandler::new(HEAP_STACK_BYTES, handler) }
 }
