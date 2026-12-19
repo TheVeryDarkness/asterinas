@@ -135,8 +135,12 @@ static const unsigned long artifact_len = sizeof(artifact);
 // built-in artifact below, which is what keeps this test meaningful everywhere.
 #define MODULE_PATH "./observer.rsm"
 
-// Loads the module at `path` through `SYS_RSM`. Returns the syscall result, or -1
-// when the file is absent or empty.
+// Loads the module at `path` through `SYS_RSM`.
+//
+// Returns the syscall result, or -1 when the file could not be read. The two are
+// kept apart on purpose: "the build gave me no module" and "the kernel refused
+// the module it was given" are different failures, and reporting the second as
+// the first hides the one that matters.
 static long load_module_file(const char *path)
 {
 	int fd = open(path, O_RDONLY);
@@ -147,15 +151,20 @@ static long load_module_file(const char *path)
 	close(fd);
 	if (len <= 0)
 		return -1;
+	printf("rsm: reading %s (%zd bytes)\n", path, len);
 	return syscall(SYS_RSM, RSM_CMD_LOAD, buffer, (size_t)len);
 }
 
 int main(void)
 {
-	if (load_module_file(MODULE_PATH) == 0) {
+	long loaded = load_module_file(MODULE_PATH);
+	if (loaded == 0) {
 		puts("rsm: loaded the module from ./observer.rsm");
 	} else {
-		puts("rsm: no observer.rsm, loading the built-in artifact");
+		if (loaded < 0)
+			perror("rsm: the kernel refused the module");
+		else
+			puts("rsm: no observer.rsm, loading the built-in artifact");
 		if (syscall(SYS_RSM, RSM_CMD_LOAD, artifact, artifact_len) <
 		    0) {
 			perror("RSM_LOAD");

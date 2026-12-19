@@ -252,25 +252,14 @@ fn kernel_registry(
     // The heap belongs to the module, not to an invocation: a block stays live across
     // calls, so the object is created once here and every heap capability shares it.
     let heap = Arc::new(JitHeap::new());
-    for (operation, signature, handler) in [
-        (
-            HeapApiFnId::Alloc,
-            JitHostSignature::new(
-                alloc::vec![JitHostType::Usize, JitHostType::Usize],
-                JitHostType::Pointer,
-            ),
-            heap_allocate(Arc::clone(&heap)),
-        ),
-        (
-            HeapApiFnId::Dealloc,
-            JitHostSignature::new(
-                alloc::vec![JitHostType::Pointer, JitHostType::Usize, JitHostType::Usize],
-                JitHostType::Unit,
-            ),
-            heap_deallocate(Arc::clone(&heap)),
-        ),
+    for (operation, handler) in [
+        (HeapApiFnId::Alloc, heap_allocate(Arc::clone(&heap))),
+        (HeapApiFnId::Dealloc, heap_deallocate(Arc::clone(&heap))),
     ] {
-        let helper = JitHostHelper::from_abi(signature.map_err(|_| ModuleError::Link)?, handler)
+        // The calling convention is the engine's fact, not this table's: an allocator
+        // returns a pointer, which the public constructor refuses, so the signature has
+        // to come from the engine that defines the operation.
+        let helper = JitHostHelper::from_abi(rsm_jit::heap_operation_signature(operation), handler)
             .map_err(|_| ModuleError::Link)?;
         registry
             .register_heap_helper(operation, helper)

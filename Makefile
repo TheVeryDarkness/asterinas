@@ -318,6 +318,28 @@ check_vdso:
 		exit 1; \
 	fi
 
+# Modules for the RSM regression test.
+#
+# The RSM format is still moving, so no module is committed: `make rsm-modules`
+# compiles one from the Rssembly checkout, and the test uses whatever it finds
+# there. Without it the test reports which path it took and exercises the
+# kernel's own placement path instead.
+RSM_SOURCE_DIR ?= $(abspath ../rssembly-asterinas)
+RSM_MODULE_OUT_DIR ?= $(if $(CARGO_TARGET_DIR),$(abspath $(CARGO_TARGET_DIR)),$(CURDIR)/target)/rsm-modules
+RSM_MODULE_DIR ?= $(if $(wildcard $(RSM_MODULE_OUT_DIR)/*.rsm),$(RSM_MODULE_OUT_DIR),)
+
+.PHONY: rsm-modules
+rsm-modules:
+	@if [ ! -d "$(RSM_SOURCE_DIR)/examples/rsm-observer" ]; then \
+		echo "RSM_SOURCE_DIR=$(RSM_SOURCE_DIR) is not an Rssembly checkout; pass RSM_SOURCE_DIR=..."; \
+		exit 1; \
+	fi
+	@mkdir -p $(RSM_MODULE_OUT_DIR)
+	@cd $(RSM_SOURCE_DIR) && cargo run -p cargo-rsmc -- \
+		--manifest-path examples/rsm-observer/Cargo.toml \
+		-o $(RSM_MODULE_OUT_DIR)/observer.rsm
+	@echo "wrote $(RSM_MODULE_OUT_DIR)/observer.rsm"
+
 .PHONY: initramfs
 initramfs: check_vdso
 	@$(MAKE) --no-print-directory -C test/initramfs initramfs-boot-images
