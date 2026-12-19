@@ -135,38 +135,53 @@ static const unsigned long artifact_len = sizeof(artifact);
 // built-in artifact below, which is what keeps this test meaningful everywhere.
 #define MODULE_PATH "./observer.rsm"
 
+// What `load_module_file` found.
+//
+// The three cases get names of their own because `syscall` answers -1 on failure,
+// which is the same value a sentinel would use: sharing it would report a refused
+// module as a missing file, and the errno of an unrelated `open` would be printed
+// as if the kernel had said it.
+enum module_load {
+	MODULE_LOADED,
+	MODULE_ABSENT,
+	MODULE_REFUSED,
+};
+
 // Loads the module at `path` through `SYS_RSM`.
 //
-// Returns the syscall result, or -1 when the file could not be read. The two are
-// kept apart on purpose: "the build gave me no module" and "the kernel refused
-// the module it was given" are different failures, and reporting the second as
-// the first hides the one that matters.
-static long load_module_file(const char *path)
+// On `MODULE_REFUSED`, errno is the kernel's.
+static enum module_load load_module_file(const char *path)
 {
 	int fd = open(path, O_RDONLY);
 	if (fd < 0)
-		return -1;
+		return MODULE_ABSENT;
 	static char buffer[64 * 1024];
 	ssize_t len = read(fd, buffer, sizeof(buffer));
 	close(fd);
 	if (len <= 0)
-		return -1;
+		return MODULE_ABSENT;
 	printf("rsm: reading %s (%zd bytes)\n", path, len);
-	return syscall(SYS_RSM, RSM_CMD_LOAD, buffer, (size_t)len);
+	if (syscall(SYS_RSM, RSM_CMD_LOAD, buffer, (size_t)len) < 0)
+		return MODULE_REFUSED;
+	return MODULE_LOADED;
 }
 
 int main(void)
 {
-	long loaded = load_module_file(MODULE_PATH);
-	if (loaded == 0) {
+	enum module_load module = load_module_file(MODULE_PATH);
+	if (module == MODULE_REFUSED) {
+		// A module this build supplied and the kernel rejected is a failure, not
+		// a reason to quietly test something else.
+		perror("rsm: the kernel refused ./observer.rsm");
+		return 1;
+	}
+	if (module == MODULE_LOADED) {
 		puts("rsm: loaded the module from ./observer.rsm");
 	} else {
-		if (loaded < 0)
-			perror("rsm: the kernel refused the module");
-		else
-			puts("rsm: no observer.rsm, loading the built-in artifact");
-		if (syscall(SYS_RSM, RSM_CMD_LOAD, artifact, artifact_len) <
-		    0) {
+		puts("rsm: this image carries no ./observer.rsm; `make rsm-modules` "
+		     "before building it to exercise the module path, and without it "
+		     "the built-in artifact below is what runs");
+		if (syscall(SYS_RSM, RSM_CMD_LOAD, artifact, artifact_len) < 0) {
 			perror("RSM_LOAD");
 			return 1;
 		}
