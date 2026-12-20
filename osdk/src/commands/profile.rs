@@ -56,10 +56,21 @@ macro_rules! profile_round_delimiter {
 }
 
 fn do_collect_stack_traces(args: &ProfileArgs) {
-    let file_path = get_target_directory()
+    // The bundle builds the image as `<stem>.elf`, while `bin_file_name` resolves the
+    // stem. Looking for the stem alone finds nothing, and GDB then resolves every
+    // frame to `??`: the profile looks collected and says nothing.
+    let bundle = get_target_directory()
         .join("osdk")
-        .join(get_kernel_crate().name)
-        .join(bin_file_name());
+        .join(get_kernel_crate().name);
+    let stem = bin_file_name();
+    let file_path = {
+        let elf = bundle.join(format!("{stem}.elf"));
+        if elf.exists() {
+            elf
+        } else {
+            bundle.join(stem)
+        }
+    };
 
     let remote = &args.remote;
     let samples = &args.samples;
