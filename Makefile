@@ -322,11 +322,31 @@ check_vdso:
 #
 # The RSM format is still moving, so no module is committed: `make rsm-modules`
 # compiles one from the Rssembly checkout, and the test uses whatever it finds
-# there. Without it the test reports which path it took and exercises the
-# kernel's own placement path instead.
+# there. Building the regression image refreshes them first, so one command
+# builds the sources it is testing; `RSM_MODULES_AUTO=0` opts out.
 RSM_SOURCE_DIR ?= $(abspath ../rssembly-asterinas)
 RSM_MODULE_OUT_DIR ?= $(if $(CARGO_TARGET_DIR),$(abspath $(CARGO_TARGET_DIR)),$(CURDIR)/target)/rsm-modules
 RSM_MODULE_DIR ?= $(if $(wildcard $(RSM_MODULE_OUT_DIR)/*.rsm),$(RSM_MODULE_OUT_DIR),)
+RSM_MODULES_AUTO ?= 1
+
+# What runs the compiler. An installed `cargo-rsmc` (from `cargo install --path
+# crates/cargo-rsmc` in the checkout) is preferred when it is on `PATH`, so
+# editing a module does not rebuild the compiler; otherwise the checkout's own
+# copy is run. Either way the *sources* come from `RSM_SOURCE_DIR`: a module is an
+# Rssembly example with its own manifest, so having the compiler installed is not
+# by itself enough to produce one.
+RSMC ?= $(shell command -v cargo-rsmc 2>/dev/null)
+RSM_MODULE_RUNNER := $(if $(RSMC),$(RSMC),cargo run -q -p cargo-rsmc --)
+
+# Where the compiler build puts its artifacts. Empty means the checkout's own
+# `target/`, which is what an ordinary `cargo build` there uses.
+#
+# It must not be inherited: Asterinas exports `CARGO_TARGET_DIR` in several flows,
+# and a module build that landed in it would share a directory with the kernel
+# build — the recorded rustc-driver path then belongs to the other build and the
+# next run fails to find a binary it thinks it already built.
+RSM_MODULE_TARGET_DIR ?=
+RSM_MODULE_ENV := $(if $(RSM_MODULE_TARGET_DIR),CARGO_TARGET_DIR=$(RSM_MODULE_TARGET_DIR),env -u CARGO_TARGET_DIR)
 
 # The modules the regression tests load, as `<example>:<file stem>`. The stem is
 # what a test opens, so it is part of the interface between the two halves.
@@ -343,15 +363,37 @@ rsm-modules:
 	@mkdir -p $(RSM_MODULE_OUT_DIR)
 	@set -e; for entry in $(RSM_MODULE_EXAMPLES); do \
 		example=$${entry%%:*}; stem=$${entry##*:}; \
-		cd $(RSM_SOURCE_DIR) && cargo run -q -p cargo-rsmc -- \
+		cd $(RSM_SOURCE_DIR) && $(RSM_MODULE_ENV) $(RSM_MODULE_RUNNER) \
 			--manifest-path examples/$$example/Cargo.toml \
 			-o $(RSM_MODULE_OUT_DIR)/$$stem.rsm; \
 		echo "wrote $(RSM_MODULE_OUT_DIR)/$$stem.rsm"; \
 	done
 
+# Refreshes the modules before an image that can carry them is built.
+#
+# Silence when there is no checkout is deliberate: the image is still a valid
+# image, and the test that needs a module says what it needs. A machine with the
+# checkout gets the modules without a second command.
+#
+# The value of `RSM_MODULE_DIR` is passed to the image make explicitly rather
+# than left to the exported variable: the default is a `wildcard`, and reading it
+# after this prerequisite is what makes a first build find what it just wrote.
+.PHONY: rsm-modules-if-possible
+rsm-modules-if-possible:
+	@if [ -d "$(RSM_SOURCE_DIR)/examples/rsm-observer" ]; then \
+		$(MAKE) --no-print-directory rsm-modules; \
+	fi
+
+ifeq ($(AUTO_TEST),regression)
+ifeq ($(RSM_MODULES_AUTO),1)
+RSM_MODULE_PREREQ := rsm-modules-if-possible
+endif
+endif
+
 .PHONY: initramfs
-initramfs: check_vdso
-	@$(MAKE) --no-print-directory -C test/initramfs initramfs-boot-images
+initramfs: check_vdso $(RSM_MODULE_PREREQ)
+	@$(MAKE) --no-print-directory -C test/initramfs initramfs-boot-images \
+		RSM_MODULE_DIR='$(RSM_MODULE_DIR)'
 
 .PHONY: rootfs
 rootfs: check_vdso
