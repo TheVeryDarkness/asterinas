@@ -133,8 +133,7 @@ static void check_log_pairs(char entry, char ret, int count)
 			count * 4);
 		for (ssize_t index = 0; index < length && index < 80; index++) {
 			char byte = log[index];
-			fputc(byte >= 0x20 && byte < 0x7f ? byte : '.',
-			      stderr);
+			fputc(byte >= 0x20 && byte < 0x7f ? byte : '.', stderr);
 		}
 		fputc('\n', stderr);
 		exit(EXIT_FAILURE);

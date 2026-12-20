@@ -47,6 +47,12 @@ pub struct JitHeap {
     state: SpinLock<State>,
 }
 
+impl Default for JitHeap {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl JitHeap {
     /// Creates an empty heap.
     pub fn new() -> Self {

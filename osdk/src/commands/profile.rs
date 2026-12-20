@@ -65,11 +65,7 @@ fn do_collect_stack_traces(args: &ProfileArgs) {
     let stem = bin_file_name();
     let file_path = {
         let elf = bundle.join(format!("{stem}.elf"));
-        if elf.exists() {
-            elf
-        } else {
-            bundle.join(stem)
-        }
+        if elf.exists() { elf } else { bundle.join(stem) }
     };
 
     let remote = &args.remote;
