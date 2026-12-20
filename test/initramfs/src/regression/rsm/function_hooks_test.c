@@ -9,10 +9,14 @@
 // the kernel's counter — which lets a check separate "a callback ran" from "it ran
 // for this phase".
 //
-// This test is not in `run_test.sh` because no kernel function declares a hook yet:
-// the catalog `/proc/rsm/hooks` lists is empty, so discovery fails before the first
-// attachment. It stays here, migrated, until something is instrumented — the
-// machinery it drives is otherwise unreachable and would rot unnoticed.
+// It runs only in a kernel built with `FEATURES=rsm-hooks`, which generates the
+// instrumented source tree at build time; without that feature `/proc/rsm/hooks` is
+// empty and discovery fails before the first attachment, so `run_test.sh` asks the
+// catalog before running this. Such a build also needs a task stack larger than a
+// module's native claim: an entry that can call a host helper claims about 33 KiB,
+// the hook adds its own dispatch reserve on top, and a release kernel's eight-page
+// stack cannot hold that — the admission is skipped rather than overflowed, which
+// is what the first check below reports.
 
 #include <errno.h>
 #include <fcntl.h>
@@ -89,20 +93,34 @@ static uint64_t program_counter(void)
 	return stats;
 }
 
+// Returns how many events a phase recorded between two snapshots.
+static uint64_t delta(struct hook_stats before, struct hook_stats after)
+{
+	return after.invocations - before.invocations;
+}
+
 // Replaces the module's byte log with an empty one, so a check can compare the
 // events it caused against the whole log instead of a suffix of it. Any write
-// clears; the bytes written are ignored.
+// clears and the content is ignored, which is why the byte count is not asserted:
+// the file reports the clear through what it then contains.
 static void clear_log(void)
 {
 	int log = open("/proc/rsm/log", O_WRONLY);
 	CHECK(log >= 0);
 	char byte = '\n';
-	CHECK(write(log, &byte, 1) == 1);
+	CHECK(write(log, &byte, 1) >= 0);
+	CHECK(close(log) == 0);
+	char probe;
+	log = open("/proc/rsm/log", O_RDONLY);
+	CHECK(log >= 0);
+	CHECK(read(log, &probe, 1) == 0);
 	CHECK(close(log) == 0);
 }
 
-// Checks that the log holds exactly `count` repetitions of `pair` and nothing
-// else, which is what one entry-then-return event per call looks like.
+// Checks that the log holds exactly `count` repetitions of an entry-then-return
+// event and nothing else. Each logged byte is followed by a newline, because the
+// logging capability terminates every call it serves; so one event is two bytes and
+// one call is four of them.
 static void check_log_pairs(char entry, char ret, int count)
 {
 	char log[4096];
@@ -110,10 +128,22 @@ static void check_log_pairs(char entry, char ret, int count)
 	CHECK(fd >= 0);
 	ssize_t length = read(fd, log, sizeof(log));
 	CHECK(length >= 0 && close(fd) == 0);
-	CHECK(length == (ssize_t)count * 2);
+	if (length != (ssize_t)count * 4) {
+		fprintf(stderr, "FAIL: %zd bytes logged, %d expected: ", length,
+			count * 4);
+		for (ssize_t index = 0; index < length && index < 80; index++) {
+			char byte = log[index];
+			fputc(byte >= 0x20 && byte < 0x7f ? byte : '.',
+			      stderr);
+		}
+		fputc('\n', stderr);
+		exit(EXIT_FAILURE);
+	}
 	for (int index = 0; index < count; index++) {
-		CHECK(log[index * 2] == entry);
-		CHECK(log[index * 2 + 1] == ret);
+		CHECK(log[index * 4] == entry);
+		CHECK(log[index * 4 + 1] == '\n');
+		CHECK(log[index * 4 + 2] == ret);
+		CHECK(log[index * 4 + 3] == '\n');
 	}
 }
 
@@ -126,9 +156,15 @@ static void check_log_filled(char letter, int count)
 	CHECK(fd >= 0);
 	ssize_t length = read(fd, log, sizeof(log));
 	CHECK(length >= 0 && close(fd) == 0);
-	CHECK(length == (ssize_t)count);
-	for (int index = 0; index < count; index++)
-		CHECK(log[index] == letter);
+	if (length != (ssize_t)count * 2) {
+		fprintf(stderr, "FAIL: %zd bytes logged, %d expected\n", length,
+			count * 2);
+		exit(EXIT_FAILURE);
+	}
+	for (int index = 0; index < count; index++) {
+		CHECK(log[index * 2] == letter);
+		CHECK(log[index * 2 + 1] == '\n');
+	}
 }
 
 static void cleanup(void)
@@ -226,16 +262,41 @@ static void check_getpid_hooks(void)
 		CHECK(syscall(SYS_getpid) > 0);
 	struct hook_stats entry_after = hook_stats(getpid_hook, HOOK_ENTRY);
 	struct hook_stats return_after = hook_stats(getpid_hook, HOOK_RETURN);
-	CHECK(entry_after.invocations - entry_before.invocations ==
-	      CONTROLLED_CALLS);
-	CHECK(return_after.invocations - return_before.invocations ==
-	      CONTROLLED_CALLS);
+	uint64_t entry_calls = delta(entry_before, entry_after);
+	uint64_t return_calls = delta(return_before, return_after);
+	uint64_t module_calls = program_counter() - counter_before;
+	uint64_t skipped = entry_after.skipped - entry_before.skipped;
+	uint64_t traps = entry_after.traps - entry_before.traps;
+	// The numbers are printed together because the interesting failure is a
+	// disagreement between them: a declined admission moves `skipped` and leaves
+	// the rest at zero, while a module that ran and trapped moves `traps`.
+	printf("  getpid: %d calls -> entry %llu, return %llu, module %llu\n",
+	       CONTROLLED_CALLS, (unsigned long long)entry_calls,
+	       (unsigned long long)return_calls,
+	       (unsigned long long)module_calls);
+	printf("  getpid: skipped %llu, traps %llu\n",
+	       (unsigned long long)skipped, (unsigned long long)traps);
+	if (entry_calls != CONTROLLED_CALLS ||
+	    return_calls != CONTROLLED_CALLS) {
+		// A skipped admission is usually the stack: the hook refuses to run a
+		// module whose native claim plus the dispatch reserve does not fit below
+		// the current stack pointer, and a release kernel's task stack is smaller
+		// than one module's claim.
+		fprintf(stderr, "FAIL: %d calls produced %llu + %llu events\n",
+			CONTROLLED_CALLS, (unsigned long long)entry_calls,
+			(unsigned long long)return_calls);
+		fprintf(stderr,
+			"if they were skipped, the module's stack claim does "
+			"not fit below the current stack; build with "
+			"OSTD_TASK_STACK_SIZE_IN_PAGES=64\n");
+		exit(EXIT_FAILURE);
+	}
 	CHECK(entry_after.skipped == entry_before.skipped);
 	CHECK(return_after.skipped == return_before.skipped);
 	CHECK(entry_after.traps == entry_before.traps);
 	CHECK(return_after.traps == return_before.traps);
 	// Both phases ran, so the module saw two events per call.
-	CHECK(program_counter() - counter_before == 2 * CONTROLLED_CALLS);
+	CHECK(module_calls == 2 * CONTROLLED_CALLS);
 	check_log_pairs('E', 'R', CONTROLLED_CALLS);
 	CHECK(rsm(RSM_DETACH_HOOK, getpid_hook, HOOK_ENTRY) == 0);
 	CHECK(rsm(RSM_DETACH_HOOK, getpid_hook, HOOK_RETURN) == 0);
