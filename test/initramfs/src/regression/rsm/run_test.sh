@@ -9,6 +9,8 @@ echo "rsm: starting rsm_test"
 echo "rsm: rsm_test exited 0"
 echo "rsm: starting rsm_bench"
 ./rsm_bench
+echo "rsm: starting heap_test"
+./heap_test
 
 # The function hooks only exist in a kernel built with `FEATURES=rsm-hooks`, which
 # generates the instrumented source tree at build time. Ask the catalog rather than
