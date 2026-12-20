@@ -2,10 +2,9 @@
 
 //! Supervisor memory for staging generated code with a per-segment protection change.
 //!
-//! [`NativeProgram`](super::NativeProgram) stages one image with a single split
-//! point: code first, then read-only data. A code generator that decides its
-//! layout as it goes needs the same staging but one protection decision per
-//! allocation, so it can only publish the segments it actually filled.
+//! A code generator decides its layout as it goes, so it needs one protection
+//! decision per allocation and a way to publish only the segments it actually
+//! filled.
 //!
 //! [`JitImage`] reserves writable supervisor pages, hands out a mutable slice
 //! while the caller writes code, and on [`JitImage::finalize`] applies the

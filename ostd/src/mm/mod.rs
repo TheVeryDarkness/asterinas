@@ -11,7 +11,6 @@
     expect(unused_imports)
 )]
 
-pub mod callback;
 pub mod dma;
 pub mod fault;
 pub mod frame;
@@ -23,8 +22,6 @@ pub mod jit_image;
 pub mod jit_memory;
 pub(crate) mod kspace;
 pub(crate) mod mem_obj;
-pub mod native_heap;
-pub mod native_program;
 pub(crate) mod page_prop;
 pub(crate) mod page_table;
 pub mod tlb;
@@ -36,7 +33,6 @@ mod test;
 use core::fmt::Debug;
 
 pub use self::{
-    callback::{HostCallbackTable, host_trampoline},
     frame::{
         Frame,
         allocator::FrameAllocOptions,
@@ -50,7 +46,6 @@ pub use self::{
     },
     kspace::{KERNEL_VADDR_RANGE, MAX_USERSPACE_VADDR},
     mem_obj::{HasDaddr, HasPaddr, HasPaddrRange, HasSize, Split},
-    native_program::{ExecutableProgram, NativeProgram},
     page_prop::{CachePolicy, PageFlags, PageProperty},
     vm_space::VmSpace,
 };

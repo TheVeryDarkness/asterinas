@@ -24,7 +24,10 @@ use rsm_abi::host::{BoundedHandler, JitHostArgument, JitHostError, JitValue};
 use crate::{mm::KERNEL_VADDR_RANGE, sync::SpinLock};
 
 /// Maximum number of bytes a single logging call may append.
-pub const MAX_MESSAGE_BYTES: usize = crate::mm::callback::rsm::MAX_LOG_BYTES;
+///
+/// The bound exists so one call cannot fill the ring and evict everything else,
+/// and so the copy into the ring has a size the handler's own budget covers.
+pub const MAX_MESSAGE_BYTES: usize = 1024;
 
 /// Capacity of the message ring in bytes.
 pub const LOG_CAPACITY_BYTES: usize = 4096;
