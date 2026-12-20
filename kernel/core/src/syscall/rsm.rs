@@ -51,6 +51,14 @@ static ATTACHED: RwLock<Option<Arc<Loaded>>> = RwLock::new(None);
 /// Total number of invocations of the attached program.
 static INVOCATIONS: AtomicU64 = AtomicU64::new(0);
 
+/// How long the last successful load took, in nanoseconds.
+///
+/// A module's decode, verification, linking and compilation now happen inside the
+/// kernel, which is the cost this path has that placing pre-built bytes does not.
+/// It is paid once per load and never on the per-event path, so it is reported
+/// separately instead of being mixed into the invocation statistics.
+static LOAD_NANOSECONDS: AtomicU64 = AtomicU64::new(0);
+
 /// Invokes the attached program with the given system-call event.
 ///
 /// Reading the attachment takes a brief lock and clones the program, so the
@@ -272,6 +280,7 @@ fn rsm_load(user_buf_ptr: Vaddr, user_buf_len: usize, ctx: &Context) -> Result<S
 
     // An artifact is a payload someone else verified; a module is one this kernel
     // verifies. The header says which, and the two paths share nothing else.
+    let started = ostd::mm::jit_host::monotonic_nanoseconds();
     let program = if aster_rsm::is_artifact(&bytes) {
         Loaded::Artifact(Arc::new(RsmProgram::load(&bytes).map_err(|error| {
             warn!("failed to load RSM program: {error:?}");
@@ -290,6 +299,10 @@ fn rsm_load(user_buf_ptr: Vaddr, user_buf_len: usize, ctx: &Context) -> Result<S
             })
         })?))
     };
+    LOAD_NANOSECONDS.store(
+        ostd::mm::jit_host::monotonic_nanoseconds().saturating_sub(started),
+        Ordering::Relaxed,
+    );
 
     let program = Arc::new(program);
     let previous = PROGRAM.write().replace(program);
@@ -353,6 +366,16 @@ pub(crate) fn read_stats() -> RsmStats {
         counter,
         invocations: INVOCATIONS.load(Ordering::Relaxed),
     }
+}
+
+/// Returns how long the last successful load took, in nanoseconds.
+///
+/// This is the one cost the module path has that placing artifact bytes does not:
+/// the kernel does the decode, the verification, the linking and the compilation
+/// itself. It is paid once per load, so it is reported beside the invocation
+/// statistics rather than inside them.
+pub(crate) fn load_nanoseconds() -> u64 {
+    LOAD_NANOSECONDS.load(Ordering::Relaxed)
 }
 
 /// Statistics reported by `READ_STATS` and `/proc/rsm_stats`.

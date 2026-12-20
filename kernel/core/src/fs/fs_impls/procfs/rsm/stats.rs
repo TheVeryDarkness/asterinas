@@ -11,7 +11,7 @@ use crate::{
         vfs::inode::Inode,
     },
     prelude::*,
-    syscall::rsm::read_stats,
+    syscall::rsm::{load_nanoseconds, read_stats},
 };
 
 /// Represents the inode at `/proc/rsm/stats`.
@@ -29,6 +29,7 @@ impl ProcFileOps for RsmStatsFileOps {
         let stats = read_stats();
         writeln!(printer, "counter={}", stats.counter)?;
         writeln!(printer, "invocations={}", stats.invocations)?;
+        writeln!(printer, "load_ns={}", load_nanoseconds())?;
         Ok(printer.bytes_written())
     }
 }
