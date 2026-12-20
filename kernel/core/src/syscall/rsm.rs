@@ -66,7 +66,7 @@ pub(crate) fn observe(nr: u64, args: &[u64; 6]) {
             // The module's entry takes the number alone; its own failures are the
             // module's problem, and the observation path does not retry them.
             Loaded::Module(module) => {
-                module.observe_syscall(nr);
+                module.observe_syscall(nr, args);
             }
         }
     }

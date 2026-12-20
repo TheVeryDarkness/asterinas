@@ -132,15 +132,34 @@ impl KernelModule {
         })
     }
 
-    /// Invokes the entry the way a system-call observer is exported: `main(nr) -> u32`.
+    /// Invokes the entry with a system-call event: the number, then its arguments.
     ///
-    /// The number is the only argument, so this is *not* the hook ABI: a module written
-    /// for function hooks takes seven words and is refused here rather than called with
-    /// one. Returns the entry's status, or a nonzero value when it trapped or the call
-    /// was refused — the observation path reports failures, it does not retry them.
-    pub fn observe_syscall(&self, number: u64) -> u32 {
+    /// An observer declares how much of the event it wants — the number alone, the
+    /// number and the first argument, and so on — and the engine checks the argument
+    /// list against that declaration exactly. So the event is trimmed to the arity the
+    /// entry states rather than padded to a fixed one; an entry that wants more than a
+    /// system call carries is refused, which is the honest answer for one written
+    /// against a different boundary.
+    ///
+    /// Returns the entry's status, or a nonzero value when it trapped or the call was
+    /// refused: the observation path reports failures, it does not retry them.
+    pub fn observe_syscall(&self, number: u64, arguments: &[u64; 6]) -> u32 {
+        let declared = self.shared.parameter_count(OBSERVER_ENTRY).unwrap_or(0);
+        let mut event = [0u64; 7];
+        event[0] = number;
+        event[1..].copy_from_slice(arguments);
+        if declared == 0 || declared > event.len() {
+            return 1;
+        }
+        // A stack array: this runs once per observed system call, and an allocation
+        // here would be charged to every call the kernel makes.
+        let mut words = [JitValue::U64(0); 7];
+        for (slot, word) in words.iter_mut().zip(event[..declared].iter()) {
+            *slot = JitValue::U64(*word);
+        }
+
         let bound = self.native_stack_bytes().unwrap_or(0).max(1);
-        match self.call("main", &[JitValue::U64(number)], bound) {
+        match self.call(OBSERVER_ENTRY, &words[..declared], bound) {
             Ok(JitValue::U32(status)) => status,
             Ok(_) | Err(_) => 1,
         }

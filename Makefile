@@ -328,6 +328,12 @@ RSM_SOURCE_DIR ?= $(abspath ../rssembly-asterinas)
 RSM_MODULE_OUT_DIR ?= $(if $(CARGO_TARGET_DIR),$(abspath $(CARGO_TARGET_DIR)),$(CURDIR)/target)/rsm-modules
 RSM_MODULE_DIR ?= $(if $(wildcard $(RSM_MODULE_OUT_DIR)/*.rsm),$(RSM_MODULE_OUT_DIR),)
 
+# The modules the regression tests load, as `<example>:<file stem>`. The stem is
+# what a test opens, so it is part of the interface between the two halves.
+RSM_MODULE_EXAMPLES := \
+	rsm-observer:observer \
+	rsm-syscall-bench:syscall-bench
+
 .PHONY: rsm-modules
 rsm-modules:
 	@if [ ! -d "$(RSM_SOURCE_DIR)/examples/rsm-observer" ]; then \
@@ -335,10 +341,13 @@ rsm-modules:
 		exit 1; \
 	fi
 	@mkdir -p $(RSM_MODULE_OUT_DIR)
-	@cd $(RSM_SOURCE_DIR) && cargo run -p cargo-rsmc -- \
-		--manifest-path examples/rsm-observer/Cargo.toml \
-		-o $(RSM_MODULE_OUT_DIR)/observer.rsm
-	@echo "wrote $(RSM_MODULE_OUT_DIR)/observer.rsm"
+	@set -e; for entry in $(RSM_MODULE_EXAMPLES); do \
+		example=$${entry%%:*}; stem=$${entry##*:}; \
+		cd $(RSM_SOURCE_DIR) && cargo run -q -p cargo-rsmc -- \
+			--manifest-path examples/$$example/Cargo.toml \
+			-o $(RSM_MODULE_OUT_DIR)/$$stem.rsm; \
+		echo "wrote $(RSM_MODULE_OUT_DIR)/$$stem.rsm"; \
+	done
 
 .PHONY: initramfs
 initramfs: check_vdso

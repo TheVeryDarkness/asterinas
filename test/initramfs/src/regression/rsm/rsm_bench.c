@@ -12,7 +12,6 @@
 // Phases are interleaved round by round and each phase's best time is kept, so
 // emulator drift cannot masquerade as plugin cost. A detached phase brackets
 // every round as the control.
-#include "syscall_bench_artifact.h"
 
 #include <fcntl.h>
 #include <stdint.h>
@@ -33,7 +32,7 @@
 #define ITERATIONS 100000
 #define ROUNDS 5
 
-// The fanouts the artifact implements, and how many it implements.
+// The fanouts the module implements, and how many it implements.
 #define FANOUT_COUNT 3
 
 static const uint64_t fanouts[FANOUT_COUNT] = { 0, 1, 4 };
@@ -72,8 +71,23 @@ static double median(double *samples, int count)
 
 int main(void)
 {
-	if (syscall(SYS_RSM, RSM_CMD_LOAD, syscall_bench_artifact,
-		    sizeof(syscall_bench_artifact)) < 0) {
+	// The module is a file in the image, not bytes in this binary: the RSM format
+	// is still moving, so what a test loads is whatever `make rsm-modules`
+	// produced. Reading it also keeps this test honest about the load path it
+	// exercises — the same one every other module goes through.
+	static char module[64 * 1024];
+	int module_fd = open("./syscall-bench.rsm", O_RDONLY);
+	if (module_fd < 0) {
+		perror("open ./syscall-bench.rsm (run `make rsm-modules`)");
+		return 1;
+	}
+	ssize_t module_len = read(module_fd, module, sizeof(module));
+	close(module_fd);
+	if (module_len <= 0) {
+		fprintf(stderr, "could not read ./syscall-bench.rsm\n");
+		return 1;
+	}
+	if (syscall(SYS_RSM, RSM_CMD_LOAD, module, (size_t)module_len) < 0) {
 		perror("RSM_LOAD");
 		return 1;
 	}
@@ -122,7 +136,7 @@ int main(void)
 	       cost[1] - detached_median,
 	       100.0 * (cost[1] - detached_median) / detached_median);
 
-	// The plugin must have run: the artifact increments the counter once per
+	// The plugin must have run: the module increments the counter once per
 	// helper call, and the fanout-1 and fanout-4 phases issue 1 and 4 calls per
 	// observed system call respectively.
 	int fd = open("/proc/rsm/stats", O_RDONLY);

@@ -301,11 +301,11 @@ xmas-elf = "0.10.0"
 zerocopy = { version = "0.8.34", features = [ "derive" ] }
 
 # Dependencies for RSM (Rust Assembly) sub-system
-rsm-abi = { git = "ssh://git@github.com/TheVeryDarkness/rssembly.git", rev = "a62d5cfdcadd4a1903367f51d185cfada3c23940" }
-rsm-core = { git = "ssh://git@github.com/TheVeryDarkness/rssembly.git", rev = "a62d5cfdcadd4a1903367f51d185cfada3c23940" }
-rsm-interpreter = { git = "ssh://git@github.com/TheVeryDarkness/rssembly.git", rev = "a62d5cfdcadd4a1903367f51d185cfada3c23940" }
-rsm-verifier = { git = "ssh://git@github.com/TheVeryDarkness/rssembly.git", rev = "a62d5cfdcadd4a1903367f51d185cfada3c23940", default-features = false }
-rsm-jit = { git = "ssh://git@github.com/TheVeryDarkness/rssembly.git", rev = "a62d5cfdcadd4a1903367f51d185cfada3c23940", default-features = false }
+rsm-abi = { git = "ssh://git@github.com/TheVeryDarkness/rssembly.git", rev = "b064dff9c0333fcb768bb4a787ed228c0a0989e3" }
+rsm-core = { git = "ssh://git@github.com/TheVeryDarkness/rssembly.git", rev = "b064dff9c0333fcb768bb4a787ed228c0a0989e3" }
+rsm-interpreter = { git = "ssh://git@github.com/TheVeryDarkness/rssembly.git", rev = "b064dff9c0333fcb768bb4a787ed228c0a0989e3" }
+rsm-verifier = { git = "ssh://git@github.com/TheVeryDarkness/rssembly.git", rev = "b064dff9c0333fcb768bb4a787ed228c0a0989e3", default-features = false }
+rsm-jit = { git = "ssh://git@github.com/TheVeryDarkness/rssembly.git", rev = "b064dff9c0333fcb768bb4a787ed228c0a0989e3", default-features = false }
 cranelift-jit = { git = "https://github.com/TheVeryDarkness/wasmtime.git", rev = "84efc60808def18fa45f7d8aee9eb70cbcc15aa0", default-features = false }
 cranelift-module = { git = "https://github.com/TheVeryDarkness/wasmtime.git", rev = "84efc60808def18fa45f7d8aee9eb70cbcc15aa0", default-features = false }
 
