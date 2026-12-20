@@ -8,6 +8,17 @@ Build the kernel once with instrumentation,
 then discover and attach observers at runtime without rebuilding it.
 This is an Asterinas extension, not the Linux `bpf` ABI.
 
+What a hook runs is an RSM **module**: a `.rsm` file that the kernel decodes,
+verifies, links against its own helper table and compiles at load time. There is no
+second program format and nothing is verified offline; `SYS_RSM LOAD` accepts only
+modules, and the same module can also be attached to the system-call entry.
+
+A module whose entry calls a host helper declares about 33 KiB of native stack (the
+engine's trampoline allowance plus its own frame), and the hook adds a 16 KiB
+dispatch reserve before it admits a call. A release kernel's task stack is 32 KiB,
+so there every admission is skipped; build with a larger stack
+(`OSTD_TASK_STACK_SIZE_IN_PAGES=64`) or use a debug build to run callbacks.
+
 ## Build and discover
 
 Run development commands in the Asterinas development container.
@@ -55,8 +66,11 @@ The function-hook commands are:
 | 4 (`AttachHook`) | Hook ID | Phase | Attaches the loaded program to a vacant phase |
 | 5 (`DetachHook`) | Hook ID | Phase | Detaches the phase |
 | 6 (`ReadHookStats`) | Statistics pointer | Unused | Reads cumulative phase statistics |
-| 7 (`ReadStateWord`) | State-word request pointer | Unused | Reads one word of the currently loaded program's named storage |
 | 8 (`Unload`) | Unused | Unused | Releases an idle loaded program and its storage |
+
+Commands 4 through 8 keep their numbers; 7 is unassigned. A module has no named
+storage: the map capability it used to name is not wired, and a module's own memory
+is what its verified code dereferences.
 
 Phase 0 is entry; phase 1 is normal return.
 Loading and changing attachments require `CAP_SYS_MODULE`.
@@ -65,7 +79,7 @@ and one loaded program may be attached to multiple hooks.
 An unknown ID returns `ENOENT`, an invalid phase returns `EINVAL`,
 and attaching to an occupied phase returns `EBUSY`.
 
-For example, after loading an artifact and obtaining `hook_id` from the catalog:
+For example, after loading a module and obtaining `hook_id` from the catalog:
 
 ```c
 syscall(500, 4, hook_id, 0); /* Observe entry. */
@@ -75,7 +89,7 @@ syscall(500, 5, hook_id, 0);
 syscall(500, 5, hook_id, 1);
 ```
 
-The artifact's `main` entry receives seven scalar slots:
+The module's `main` entry receives seven scalar slots:
 `hook_id`, `phase`, `invocation_id`, and four payload values.
 The same invocation ID relates entry and return events across task migration.
 Unused payload slots are zero.
@@ -107,72 +121,43 @@ Concurrent reads are approximate; compare deltas around a controlled workload.
 
 ## Keep state between hook calls
 
-Every successful load creates a new program instance.
-The instance owns its memory and all of its attachments share that memory.
-For example, a read-size histogram can reopen a named four-word array
-on every entry to `sys_read` and increment one bucket.
+Every successful load creates a new program instance, and all of its attachments
+share that instance. A module keeps state the way any Rust program does: in its own
+statics, whose contents outlive an invocation, and in blocks it allocates from the
+heap the kernel gives it at load time.
+
+The heap belongs to the module, not to the invocation. A block allocated in one
+callback stays allocated until the module frees it or is replaced; the kernel keeps a
+live record per block (address and layout), refuses an allocation that would pass
+1 MiB in total or 128 live blocks, and releases whatever is left when the module is
+dropped. Exhaustion ends that invocation with a trap, which the hook counts under
+`traps` and the system-call path reports as a failed observation.
+
+`rsm_apis` declares the allocator in the word ABI: `alloc(size, align)` and
+`dealloc(ptr, size, align)`. The driver recognizes those names and lowers the calls
+into the heap namespace, whose signature and resource bounds are the engine's rather
+than the ordinary API table's, so no numeric id is involved.
+
+A write through the returned pointer is an unsafe site. The verifier makes the
+block's ownership a place of its own, so the driver generates the proof from the
+statement rules when the extent is constant, and the kernel offers no host-side peek
+or poke at the bytes: what they spell is the module's to interpret.
 
 ```rust
-let histogram = rsm_map_get_or_create(0, 4);
-if histogram != 0 {
-    rsm_map_fetch_add(histogram, bucket, 1);
-}
+let block = alloc(4, 4);
+unsafe { *(block as *mut u32) = 0xfeed_face; }
+let observed = unsafe { *(block as *mut u32) };
+dealloc(block, 4, 4);
 ```
 
-The key is a program-chosen `u64`.
-Another instance may use the same key with its own length and contents.
-Each instance can hold 16 arrays of 1 to 64 `u64` words.
-The kernel reserves capacity at load and zeroes each newly allocated array.
-Hooks access words through bounds-checked helpers.
+Named word arrays are not available: the map capability is not wired. A module that
+wants an array allocates one.
 
-| Rust operation in `rsm_apis` | Result |
-| --- | --- |
-| `rsm_map_get_or_create(key, words)` | Returns the existing handle for that key and length, or creates an array. Zero means an invalid length, a conflicting length, or exhausted capacity. |
-| `rsm_map_load(handle, index)` | Returns the word. An invalid handle or index returns zero. |
-| `rsm_map_store(handle, index, value)` | Stores a word and returns whether the operation succeeded. |
-| `rsm_map_fetch_add(handle, index, delta)` | Atomically adds with wrapping arithmetic and returns the previous value. An invalid handle or index returns zero. |
-| `rsm_map_free(handle)` | Deletes the named allocation and invalidates its handle. A stale or foreign handle returns false. |
-| `rsm_map_save_bytes(handle, base)` | Copies an entire live Rust allocation into this array. Eight consecutive bytes form one little-endian word. |
-| `rsm_map_restore_bytes(handle, base)` | Restores the complete array into a live Rust allocation belonging to the current callback. |
-
-Each helper operation is synchronized across CPUs.
-A sequence of separate loads and stores can interleave with another invocation.
-Use `fetch_add` for counters updated on multiple CPUs.
-Handles remain valid across detach and reattach until the allocation is freed or the instance is destroyed.
-The byte-copy helpers require an exact size match and return false without a partial update on failure.
-Each copy publishes or reads one complete snapshot.
-Two callbacks that read a snapshot, modify it, and save it can overwrite one another's changes.
-
-An administrator with `CAP_SYS_MODULE` can read a word using command 7.
-The request consists of three consecutive `uint64_t` fields named `key`, `index`, and `value`.
-The kernel fills in `value` on success.
-A missing program or key returns `ENOENT`. An out-of-range index returns `EINVAL`.
-Each call reads a single word from the instance it acquired.
-
-Command 8 requires the same capability. It returns `EBUSY` while an attachment,
-callback, or state reader still holds a reference.
-Replacing the loaded program leaves existing attachments on the old instance.
-Its last reference releases its storage, including any allocations the plugin left behind.
-Reloading the same artifact starts with empty maps.
-
-### Use Rust allocation inside a callback
-
-For scratch memory, the Rssembly frontend recognizes `std::alloc::alloc`
-and `std::alloc::dealloc` with a supported constant `Layout`.
-The verified heap operations are linked to the Asterinas allocator.
-The program reserves eight 512-byte regions when it is loaded.
-An invocation claims one region lazily and has exclusive access until it returns.
-It can allocate up to 16 live blocks with alignment up to 16 bytes.
-Padding counts toward the 512-byte budget. Freed addresses are retired for that invocation.
-The kernel releases outstanding blocks when a callback returns or is aborted.
-Exhaustion terminates that callback and increments the hook's `traps` counter.
-
-`rsm_heap_write_byte(base, offset, value)` and `rsm_heap_read_byte(base, offset)`
-check ownership and bounds. A failed write returns false and a failed read returns 256.
-Use these helpers to work with bytes and save results in a named array before returning.
-The compiler still checks proofs for direct raw-pointer dereferences.
-The tested Rust source uses the allocator functions directly.
-General `Box` and `Vec` support would also require their standard-library code paths.
+Command 8 (`Unload`) requires `CAP_SYS_MODULE` and returns `EBUSY` while an
+attachment, a callback, or a reader still holds a reference. Replacing the loaded
+program leaves existing attachments on the old instance; its last reference releases
+it, including any blocks the module left allocated. A reload starts with an empty
+heap.
 
 ## Execution and lifetime contract
 
@@ -208,153 +193,53 @@ Destructured, attributed, `ref`, and `impl Trait` parameters are also excluded.
 Macro-generated functions are not automatically discovered.
 Generic instantiations share their definition's descriptor and scalar schema.
 
-The new hook runtime and generated kernel code use safe Rust.
-OSTD provides execution-context and stack-bound queries.
-The inherited RSM native loader remains a trusted research prototype:
-it accepts externally verified machine-code artifacts under `CAP_SYS_MODULE`
-and does not authenticate or verify uploaded code at load time.
-The adapter retains its existing unsafe call into OSTD. For v2 logging OSTD checks the
-entire requested range against the program's read-only data, the active native
-stack, or the current callback's live allocations. For stack buffers the external
-compiler must also ensure that the selected bytes belong to an initialized object.
+The hook runtime and the generated kernel code use safe Rust, and so does the module
+adapter: `aster-rsm` forbids `unsafe`, and the only two operations below it live in
+OSTD — publishing compiled code, and entering an address that was published.
 
-The x86-64 loader accepts Rssembly v1 and v2 machine artifacts.
-Version 2 lets an observer refer to read-only data such as string literals.
-The loader preserves the image offsets specified by the compiler,
-applies the code and data relocations, and maps the code and data on separate pages.
-Code pages are read-execute and data pages are read-only and non-executable.
-The image alignment must be a power of two up to the kernel page size.
+There is no externally verified artifact path any more. `SYS_RSM LOAD` accepts only
+`.rsm` modules, and the kernel is what verifies one: it decodes it, checks it against
+the same helper table the emitter uses, links it against the capabilities the kernel
+declares, and compiles it inside the alternate stack. What the verifier admits is what
+the module may do, and what the table declares is what it can reach; a module that
+names a slot the kernel does not provide fails to link and says which slot. Generated
+code is published through OSTD's `jit_image` as read-execute code and read-only data
+segments, and entering it is refused unless the address lies inside a span this kernel
+published. `CAP_SYS_MODULE` remains access control, not a sandbox for untrusted code.
 
 ## Validation and measurement
 
-The generator's semantic tests compile and execute generated Rust:
+The generator's semantic tests compile and execute the code they generate:
 
 ```sh
 cargo test --manifest-path tools/rsm-instrument/Cargo.toml
-cargo test -p aster-rsm --no-default-features
-python3 tools/rsm-instrument/test-runner.py
 ```
 
-For a focused two-CPU x86-64 QEMU run in an isolated development-container checkout:
+The hook path itself is exercised by an in-tree regression test. It loads the module
+`make rsm-modules` builds (`rsm-function-hook`), attaches it to both phases of
+`sys_getpid`, and checks the event stream the module reported: one letter per phase
+into the byte log, one counter increment per event, and the statistics the kernel
+keeps per phase. It also covers the management errors, detach, concurrent reattach, a
+pending return whose attachment was replaced, and the legacy system-call attachment.
 
 ```sh
-python3 tools/rsm-instrument/run-kernel-tests.py --smp 2
-python3 tools/rsm-instrument/run-kernel-tests.py --smp 2 --profile release-lto
+make rsm-modules
+make run_kernel BOOT_PROTOCOL=multiboot AUTO_TEST=regression \
+    FEATURES=rsm-hooks CMDLINE="REGRESSION_TEST_DIRS=rsm"
 ```
 
-The runner builds a checkout-local OSDK and a minimal initramfs,
-then tests discovery, native observer invocation, normal and error returns,
-detach and replacement, concurrency, and the legacy syscall observer.
-Logs are written under `target/rsm-function-hooks/`.
+`run_test.sh` runs the test only when `/proc/rsm/hooks` is not empty, which is what a
+kernel built with `FEATURES=rsm-hooks` has. A release kernel's 32 KiB task stack is
+smaller than a module's native claim, so every hook admission is skipped there: use a
+debug build, or pass `OSTD_TASK_STACK_SIZE_IN_PAGES=64`, to run the callbacks. The
+test says which symptom it saw when an admission was skipped.
 
-To test both artifact versions, first compile the Rust observer
-with a local Rssembly checkout on Linux.
-On an ARM64 host, follow the cross-compilation instructions
-in `tools/rsm-instrument/README.md`.
-Then pass that file to the QEMU runner in the Asterinas development container.
+The same module can be attached to the system-call entry instead, which is how the
+other regression tests measure what an extension costs: `rsm_bench` attaches
+`rsm-syscall-bench` at three fanouts, fits `dispatch + k * helper` from the timings,
+and reports the residual of the zero-fanout phase as a check on the fit.
 
-```sh
-python3 tools/rsm-instrument/build-observer.py /path/to/rssembly \
-    target/rsm-function-hooks/function-hook-observer.rsm.bin
-python3 tools/rsm-instrument/run-kernel-tests.py --smp 2 \
-    --observer-artifact target/rsm-function-hooks/function-hook-observer.rsm.bin
-```
-
-The runner prints the SHA-256 of the artifact it puts in the initramfs.
-The guest attaches the observer to both phases of `sys_read`
-and calls `read(-1, &byte, 1)`.
-It checks the two phase-specific messages in `/proc/rsm/log`,
-a single counter increment, and the original `EBADF` result.
-The serial log contains `FUNCTION_HOOKS_V2_OBSERVER_PASS` when these checks pass.
-
-### Run the stateful examples
-
-The five observers below were tested with Rssembly revision
-`25dbf9e303c9ce0643e0bf7a84c1a5103399afd7` on `codex/plugin-memory`.
-Run the following commands from the Asterinas root in the Linux build environment.
-
-```sh
-for name in read-histogram read-outcomes read-latency heap-snapshot allocator; do
-    python3 tools/rsm-instrument/build-observer.py /path/to/rssembly \
-        "target/rsm-allocator/$name.rsm.bin" \
-        --source "tools/rsm-instrument/observers/$name.rs" || exit 1
-done
-python3 tools/rsm-instrument/run-kernel-tests.py --smp 2 \
-    --state-observers target/rsm-allocator \
-    --allocator-observer target/rsm-allocator/allocator.rsm.bin
-```
-
-| Observer | Result |
-| --- | --- |
-| `read-histogram` | Four read-size buckets shared across CPUs, readable even after detach. |
-| `read-outcomes` | Separate successful and failed read counts, with one log message on the third failure. |
-| `read-latency` | Matches entry and return by invocation ID, frees the temporary record, and accumulates completed samples and nanoseconds. |
-| `heap-snapshot` | Restores an eight-byte sample window into a fresh Rust allocation, records the next read size, and saves the whole buffer for later callbacks. Use it on a serialized stream. |
-| `allocator` | Writes and reads a hook-derived byte through a Rust allocation, frees it, and adds it to a persistent sum. |
-
-The latency example reserves key zero for totals and can track 15 reads in flight.
-A skipped return can leave an unmatched record until unload.
-Its third counter counts callbacks that encountered a full table or could not record a valid duration.
-Use the hook's skipped counter alongside the sample count when interpreting results.
-
-Software-emulated QEMU results establish functionality, not paper-quality timing.
-For performance measurements, compare the same optimized build profile
-without instrumentation, with unattached hooks, and with attached observers.
-
-### Trace a workload
-
-These four observers adapt questions from Linux eBPF tools to the scalar values
-that Asterinas exposes on its own function hooks. Each report can be read from
-userspace after detach.
-
-| Observer | What it measures | Linux example |
-| --- | --- | --- |
-| `open-intent` | Which kinds of opens fail? Pairs `sys_openat` entry flags with the return outcome. Counts read-only, write or read/write, create-requested, and other opens (including `O_PATH`). | [BCC opensnoop](https://github.com/iovisor/bcc/blob/master/tools/opensnoop_example.txt) |
-| `bind-outcomes` | Are TCP or UDP binds failing? The same observer attaches to the two socket implementations. Each hook ID gets its own success and failure counts. Errors rejected before socket dispatch, such as a bad descriptor, fall outside these counts. | [BCC bindsnoop](https://github.com/iovisor/bcc/blob/master/tools/bindsnoop_example.txt) |
-| `page-faults` | Does a second pass over the same memory still fault? Counts successful and rejected returns from the process address-space fault handler. These counts include all observed calls to that handler and carry no PID or major/minor classification. | [bpftrace page-fault counter](https://bpftrace.org/one-liners) |
-| `futex-wait` | How long do successful plain `FUTEX_WAIT` calls take, including sleep and rescheduling? Matches entry and return by invocation ID, groups elapsed time into four buckets, and counts errors separately. | [BCC futexctn](https://github.com/iovisor/bcc/blob/master/libbpf-tools/futexctn.bpf.c) |
-
-Build each observer with the Rssembly revision above, then boot the test guest.
-
-```sh
-for name in open-intent bind-outcomes page-faults futex-wait; do
-    python3 tools/rsm-instrument/build-observer.py /path/to/rssembly \
-        "target/rsm-showcases/$name.rsm.bin" \
-        --source "tools/rsm-instrument/observers/$name.rs" || exit 1
-done
-python3 tools/rsm-instrument/run-kernel-tests.py --smp 2 \
-    --showcase-observers target/rsm-showcases
-```
-
-The guest creates and opens files, binds local sockets to free and occupied
-ports, writes twice to an anonymous mapping, and wakes a waiting thread.
-It prints the observed values and checks them before emitting `RSM_SHOWCASES_QEMU_PASS`.
-
-To observe your own command in a running Asterinas guest, install the artifacts and the
-`rsm-observe` userspace driver together. The QEMU runner installs them under
-`/test/rsm`. To build the driver separately for an x86-64 guest, run
-`x86_64-linux-gnu-gcc -O2 -static tools/rsm-instrument/rsm-observe.c -o rsm-observe`
-in the development container. For example, run this in a guest with `/bin/ls`:
-
-```sh
-cd /test/rsm
-./rsm-observe open-intent.rsm.bin \
-    --attach both aster_core::syscall::open::sys_openat \
-    --read 0 9 -- /bin/ls /proc
-```
-
-The first eight words are success/failure pairs in the order read, write,
-create, other. The ninth counts returns that could not be matched to an entry.
-The plugin retains 64 entry records. Overlapping calls that reuse a slot can
-lose a match. A create request includes opens of an existing file with `O_CREAT`.
-
-| Observer | `--attach` phase and qualified hook | `--read` selector and word count |
-| --- | --- | --- |
-| `bind-outcomes` | `return` on `aster_core::net::socket::ip::stream::<StreamSocket as Socket>::bind` and `aster_core::net::socket::ip::datagram::<DatagramSocket as Socket>::bind` | `'@<qualified hook name>' 2` for each transport, yielding successful and failed binds. Quote each complete hook name in the shell. |
-| `page-faults` | `return` on `aster_core::vm::vmar::vmar_impls::page_fault::Vmar::handle_page_fault` | `0 2` yields resolved and rejected faults. |
-| `futex-wait` | `both` on `aster_core::process::posix_thread::futex::futex_wait` | `0 6` yields waits under 100 µs, 100 µs to under 1 ms, 1 ms to under 10 ms, and 10 ms or more, followed by errors and unmatched successes. |
-
-The driver requires `CAP_SYS_MODULE` and exclusive use of the loaded-program slot.
-It attaches system-wide for the duration of the command, so other tasks can contribute.
-It detaches before reading the maps and propagates the command's exit status.
-Each word is read separately. A callback already in flight can still finish after detach.
+Software-emulated QEMU results establish functionality, not paper-quality timing. For
+performance measurements, compare the same build profile without instrumentation,
+with unattached hooks, and with attached observers, and quote the release numbers:
+in a debug kernel the same invocation path costs an order of magnitude more.

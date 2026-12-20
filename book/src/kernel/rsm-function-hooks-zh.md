@@ -201,7 +201,7 @@ Hook 接口只传递数值，不另外提供类型化对象访问 API；
 - 原生调用所需栈空间不足；
 - Return attachment 已卸载或已经换成另一代。
 
-栈检查使用 artifact 声明的原生栈峰值，再加上 16 KiB 调用路径预留。
+栈检查使用模块声明的原生栈峰值，再加上 16 KiB 调用路径预留。
 真正执行插件时会禁止本地中断和抢占，防止执行期间迁移或占用已检查的栈余量。
 插件执行中再次经过被插桩函数时，嵌套 observer 会因原子上下文而跳过。
 这些 guard 只覆盖回调，不覆盖原函数，因此原函数仍可以正常阻塞、调度和迁移。
@@ -242,14 +242,18 @@ sys_read 被唤醒并返回：发现代数不同，跳过这次 return 回调
 新增的 hook runtime 和生成的内核代码使用 safe Rust。
 执行上下文和栈边界查询位于 OSTD，读取栈指针所需的底层代码也位于 OSTD。
 
-但当前分支继承的 RSM native adapter 仍含有原有的 `unsafe` 调用边界。
-Loader 会解析、重定位 artifact 并检查声明值，
-**不会在加载时验证机器码安全性，也不会验证签名**。
-它依赖可信的外部编译／验证过程及可信的产物传递。
-`CAP_SYS_MODULE` 是访问控制，不是不可信插件的安全沙箱。
+加载路径本身也不再携带 `unsafe`：`aster-rsm` 现在 `#![forbid(unsafe_code)]`，
+越过它的只有 OSTD 里那两处必要的动作——发布编译出的代码、以及把控制权交给它。
+模块不是“别人验证过的产物”，而是**内核在加载时自己校验**的：
+`SYS_RSM LOAD` 只接受 `.rsm`，内核解码、按自己的 helper 表校验、链接并编译它；
+进入生成代码前，`jit_image` 只接受自己发布过的地址。
 
-因此论文中应分别描述“新增 hook 机制使用 safe Rust”和“原生插件执行所依赖的信任假设”，
-不能把两者合并成整个原生加载链路已由 Rust 类型系统保证安全的结论。
+信任边界因此移到验证器上：模块能做什么由验证器的规则决定，
+能触及什么由内核那张 helper 表在链接时决定。
+`CAP_SYS_MODULE` 仍然只是访问控制，不是不可信插件的沙箱。
+
+论文中应把“hook 机制本身用 safe Rust”与“执行生成代码时需要 OSTD 的那两处动作”分开写，
+并把“内核加载时校验”作为与“外部离线校验”相对的设计选择，而不是同一件事。
 
 ## 4. 如何使用
 
@@ -258,12 +262,20 @@ Loader 会解析、重定位 artifact 并检查声明值，
 以下开发命令均在项目开发容器内、仓库根目录执行：
 
 ```sh
-make kernel FEATURES=rsm-hooks
+make rsm-modules                 # 从 Rssembly checkout 编译测试用模块
 make run_kernel FEATURES=rsm-hooks
 ```
 
+`make rsm-modules` 产出 `observer.rsm`、`syscall-bench.rsm`、`function-hook.rsm`
+和 `heap.rsm`；构建回归镜像时会自动刷新它们（`RSM_MODULES_AUTO=0` 可关掉）。
+
 只在 guest 内执行目录查询和 RSM 控制 syscall。
 挂载操作需要初始 user namespace 中的 `CAP_SYS_MODULE`。
+
+注意栈：会调用 host helper 的模块声明约 33 KiB 原生栈（engine 的 trampoline 预留
+加自身帧），hook 在准入时又加 16 KiB 派发预留。release 内核的任务栈只有 32 KiB，
+因此 release 下每次准入都会被跳过——看回调请用 debug 构建，或传
+`OSTD_TASK_STACK_SIZE_IN_PAGES=64`。
 
 ### 4.2 查询目标函数
 
@@ -294,12 +306,12 @@ awk -F '\t' '$2 == "aster_core::syscall::read::sys_read"' /proc/rsm/hooks
 
 ### 4.3 准备插件和事件 ABI
 
-需要准备当前 RSM loader 支持的可信原生 artifact；入口名为 `main`。
-直接加载 Rust 源文件、普通共享库或 Linux eBPF 字节码不属于这个接口。
-回归程序 `test/initramfs/src/regression/rsm/function_hooks_test.c`
-保留了编译好的 v1 测试插件，也可以加载从 Rust 源码编译的 v2 插件。
-v2 插件可以携带字符串等只读数据。加载器按编译器给出的偏移完成重定位，
-将代码页设为可读、可执行，将数据页设为只读、不可执行。
+需要准备一个 RSM **模块**（`.rsm` 文件），入口名为 `main`：内核在加载时解码、
+校验、链接到自己的 helper 表并编译它。直接加载 Rust 源文件、普通共享库或 Linux
+eBPF 字节码不属于这个接口；仓库里也不再有任何预编译字节——模块由
+`make rsm-modules` 从 Rssembly 的 example 编译而来。
+`test/initramfs/src/regression/rsm/function_hooks_test.c` 加载的就是其中的
+`function-hook.rsm`。
 
 函数 hook 传给入口的七个 `u64` 槽位依次为：
 
@@ -321,40 +333,37 @@ v2 插件可以携带字符串等只读数据。加载器按编译器给出的�
 
 | `cmd` | `arg1` | `arg2` | 操作 |
 | ---: | --- | --- | --- |
-| 0 | Artifact 字节指针 | 字节数，最多 1 MiB | 加载并替换当前程序槽 |
+| 0 | 模块字节指针 | 字节数，最多 1 MiB | 加载并替换当前程序槽 |
 | 1 | 忽略 | 忽略 | 挂载旧 syscall 入口 observer |
 | 2 | 忽略 | 忽略 | 卸载旧 syscall 入口 observer |
 | 3 | 旧统计结构指针 | 忽略 | 读取旧接口的程序 counter 和调用统计 |
 | 4 | Hook ID | Phase | 将当前程序挂到指定函数阶段 |
 | 5 | Hook ID | Phase | 卸载指定函数阶段 |
 | 6 | `rsm_hook_stats` 指针 | 忽略 | 读取指定阶段的累计统计 |
-| 7 | 三个连续 `u64`（key、下标、结果）的指针 | 忽略 | 读取当前已加载程序的一个状态值 |
-| 8 | 忽略 | 忽略 | 释放空闲的已加载程序及其存储 |
+| 8 | 忽略 | 忽略 | 释放空闲的已加载程序及其堆 |
 
-命令 0、1、2、4、5、7、8 需要 `CAP_SYS_MODULE`，3 和 6 不要求该 capability。
+命令 0、1、2、4、5、8 需要 `CAP_SYS_MODULE`，3 和 6 不要求该 capability。命令 7 已不再分配。
 函数 hook 不需要先调用旧命令 1；命令 2 也不会卸载函数 hook。
 
-例如，统计读取大小的插件用 `rsm_map_get_or_create(0, 4)` 取得四个计数器，
-再用 `rsm_map_fetch_add(handle, bucket, 1)` 更新对应区间。
-同一实例的不同回调共同使用这些值，并发递增不会丢失更新。
-同一份机器码加载两次，各有一份状态。
-摘下 hook 再重新挂载可以继续累计。命令 8 在仍有挂载或调用时返回 `EBUSY`。
-程序的最后一个引用释放后，内核回收它的数组和分配池。
+状态存在模块自己的静态变量里，以及内核在加载时给它的堆里。
+堆属于模块而不是单次调用：一次回调分配的内存块会一直存在，直到模块自己释放或
+被替换。内核按地址和布局记录每个存活块，累计超过 1 MiB 或 128 个存活块就拒绝
+分配；模块被丢弃时回收剩下的块。分配失败会让这次调用以 trap 结束，
+hook 把它计入 `traps`。`rsm_apis` 用字 ABI 声明分配器
+（`alloc(size, align)`、`dealloc(ptr, size, align)`），driver 按名字把它们归入
+heap 命名空间；通过返回指针的写入是 unsafe site，由 driver 依据语句规则生成证明。
+内核不提供任何从宿主侧读写这些字节的接口——字节的含义属于模块。
 
-`heap-snapshot.rs` 展示了如何保留通过 Rust 分配的缓冲区内容。
-每次回调都用 `std::alloc::alloc` 取得八字节缓冲区，再用 `rsm_map_restore_bytes`
-读出上次保存的七个读取大小和写入位置。更新后用 `rsm_map_save_bytes` 保存整块数据，
-然后调用 `std::alloc::dealloc`。下一次回调重新取得内存，不用保留上次的地址。
-一次保存或恢复会复制完整快照。多个回调同时执行“读取、修改、保存”可能互相覆盖，
-所以此示例用于串行采样；多核共享计数器使用 `rsm_map_fetch_add`。
+`examples/rsm-heap` 就是这条路径的示例：每次事件分配 4 字节、写入一个常量、
+读回、释放，只有读回一致才打印一个字节并递增内核计数器。
 
-下面的片段展示调用顺序，假设 `artifact`、`artifact_size` 和 `hook_id` 已经准备好。
+下面的片段展示调用顺序，假设 `module`、`module_size` 和 `hook_id` 已经准备好。
 实际控制程序必须检查每次调用的返回值，并在失败路径清理已经成功安装的阶段；
 现有回归测试提供了完整示例。
 
 ```c
-/* 加载可信产物；此时还没有给函数安装 observer。 */
-syscall(500, 0, (uintptr_t)artifact, artifact_size);
+/* 加载模块（内核在校验和编译它）；此时还没有给函数安装 observer。 */
+syscall(500, 0, (uintptr_t)module, module_size);
 
 /* 两个阶段独立安装，也可以只安装一个。 */
 syscall(500, 4, hook_id, 0);
@@ -408,7 +417,7 @@ if (syscall(500, 6, (uintptr_t)&stats, 0) == -1) {
 | --- | --- |
 | `ENOENT` | ID 不存在、尚无已加载程序，或卸载一个未挂载的阶段 |
 | `EBUSY` | 该函数阶段已有 observer，需先卸载 |
-| `EINVAL` | Phase 不是 0／1、统计结构的保留字段非零、ID 存在歧义，或 artifact 无效 |
+| `EINVAL` | Phase 不是 0／1、统计结构的保留字段非零、ID 存在歧义，或模块未被内核接受 |
 | `EOVERFLOW` | 挂载代数已经耗尽 |
 
 ### 4.5 调整生成范围
@@ -499,7 +508,7 @@ OSTD、hook runtime 和 RSM 管理／目录查询路径不在默认插桩范围�
 已完成的验证包括：
 
 - 生成器 11 项测试，覆盖提前返回、宏返回、析构顺序、条件 receiver、lint 和输出目录安全。
-- RSM 描述符、挂载生命周期和 artifact 测试共 12 项。
+- RSM 描述符与挂载生命周期的单元测试，以及模块加载路径的 QEMU 回归。
 - `short-vis-path` 测试 7 项，以及 runner 清理子进程的测试 3 项。
 - x86-64 相关内核包在 hooks 开启和关闭两种配置下的 Clippy 检查，使用 `-Dwarnings`。
 - Dev 和 release-LTO 两种 profile 的双核 QEMU 回归，均发现 4,133 个函数 hook。
@@ -510,36 +519,27 @@ QEMU 测试实际覆盖目录发现、原生 observer 执行、早期错误返�
 生成器在条件编译前共考虑 5,540 个函数，其中生成 4,246 个候选；
 不能把这个源码候选数与当前 guest 的 4,133 个描述符混为一谈。
 
-可在隔离的开发容器 checkout 内复现：
+可在开发容器内用仓库内建路径复现：
 
 ```sh
 cargo test --manifest-path tools/rsm-instrument/Cargo.toml
-cargo test -p aster-rsm --no-default-features
 cargo test -p short-vis-path
-python3 tools/rsm-instrument/test-runner.py
-python3 tools/rsm-instrument/run-kernel-tests.py --smp 2
-python3 tools/rsm-instrument/run-kernel-tests.py --smp 2 --profile release-lto
+make rsm-modules
+make run_kernel BOOT_PROTOCOL=multiboot AUTO_TEST=regression \
+    FEATURES=rsm-hooks CMDLINE="REGRESSION_TEST_DIRS=rsm"
 ```
 
-要验证当前 Rssembly 生成的 v2 插件，先在 Linux 上将测试插件编译为 x86-64 机器码，
-再在 Asterinas 开发容器中把生成的文件传给 QEMU 测试。
+`run_test.sh` 只在 `/proc/rsm/hooks` 非空时才运行 `function_hooks_test`——
+这正是 `FEATURES=rsm-hooks` 构建的特征。该测试加载 `function-hook.rsm`
+（由 `make rsm-modules` 从 `examples/rsm-function-hook` 编译），
+把它挂到 `sys_getpid` 的两个阶段，然后检查模块自己报告出来的事件流：
+每个阶段一个字母写进 `/proc/rsm/log`，每个事件递增一次内核计数器。
+release 内核的 32 KiB 任务栈小于模块声明的原生栈，因此每次准入都会被跳过——
+看回调请用 debug 构建，或传 `OSTD_TASK_STACK_SIZE_IN_PAGES=64`。
 
-```sh
-python3 tools/rsm-instrument/build-observer.py /path/to/rssembly \
-    target/rsm-function-hooks/function-hook-observer.rsm.bin
-python3 tools/rsm-instrument/run-kernel-tests.py --smp 2 \
-    --observer-artifact target/rsm-function-hooks/function-hook-observer.rsm.bin
-```
-
-如果编译主机是 ARM64，交叉编译所需的工具和环境变量见 `tools/rsm-instrument/README.md`。
-Runner 打印打包到 initramfs 的文件的 SHA-256。
-Guest 把插件挂在 `sys_read` 的入口和返回处，然后调用 `read(-1, &byte, 1)`。
-它检查原调用返回 `EBADF`、`/proc/rsm/log` 中的两条消息顺序正确，且计数器增加一次。
-三项均通过后，串口日志会出现 `FUNCTION_HOOKS_V2_OBSERVER_PASS`。
-
-Runner 构建本 checkout 的 OSDK 和最小 initramfs，日志写到 `target/rsm-function-hooks/`。
-本次完整记录位于工作区的 `target/rsm-function-hooks/validation/summary.md`，
-该目录是本地验证产物，不属于版本控制中的源码。
+还有一个不依赖 hook 的观测路径：同一个模块也可以挂到 syscall 入口。
+`rsm_bench` 用 `rsm-syscall-bench` 在三个 fanout 上测时，拟合出
+`dispatch + k * helper`，并用零 fanout 阶段的残差检验拟合。
 
 QEMU 软件模拟结果证明功能路径可运行，不能作为论文中的真实性能数据。
 性能实验应固定硬件、工具链、构建 profile、工作负载和实际 hook 选择，

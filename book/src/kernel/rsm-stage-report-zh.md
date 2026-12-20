@@ -1,5 +1,15 @@
 # RSM 内核观测原型：从一次 bind 到用户态计数
 
+> **状态：历史记录。** 本文记录 2026 年 12 月中旬在 `codex/plugin-memory` 分支上完成的一次
+> 里程碑：当时插件以核外校验过的机器码产物（`.rsm.bin`）加载，状态放在内核提供的命名数组里，
+> 用户态用 `rsm-observe` 读回结果。
+>
+> 此后加载路径被替换：`SYS_RSM LOAD` 只接受内核自己解码、校验并编译的 `.rsm` 模块；
+> 命名数组（map）能力没有接线；插件的内存改由模块自己的堆提供（`alloc`/`dealloc`）；
+> `rsm-observe`、`build-observer.py`、`run-kernel-tests.py` 已随工具链清理删除。
+> 文中描述的实验结果与设计推理仍然成立，命令与接口请以
+> [RSM Function Hooks](rsm-function-hooks.md) 为准。
+
 在双 vCPU 的 x86-64 QEMU 中启动 Asterinas，运行一个端口冲突实验，用户态读到了下面这行结果。
 
 ```text
