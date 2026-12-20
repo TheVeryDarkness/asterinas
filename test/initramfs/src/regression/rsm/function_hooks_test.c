@@ -1,8 +1,18 @@
 // SPDX-License-Identifier: MPL-2.0
 
-// The embedded v1 benchmark and optional compiled v2 observer exercise the
-// same hook interface across two generations of the native artifact format.
-#include "syscall_bench_artifact.h"
+// Drives the generated function hooks with a module this kernel verified and
+// compiled, and reads back what the module observed.
+//
+// The module is a file in the image, produced by `make rsm-modules`, so what runs
+// here is the same kind of program every other test loads. It reports each event
+// twice over — a letter per phase into the kernel's byte log, and one increment of
+// the kernel's counter — which lets a check separate "a callback ran" from "it ran
+// for this phase".
+//
+// This test is not in `run_test.sh` because no kernel function declares a hook yet:
+// the catalog `/proc/rsm/hooks` lists is empty, so discovery fails before the first
+// attachment. It stays here, migrated, until something is instrumented — the
+// machinery it drives is otherwise unreachable and would rot unnoticed.
 
 #include <errno.h>
 #include <fcntl.h>
@@ -30,6 +40,7 @@
 #define CONTROLLED_CALLS 16
 #define REATTACH_ROUNDS 32
 #define ENTRY_WAIT_ROUNDS 10000
+#define MODULE_PATH "./function-hook.rsm"
 
 #define CHECK(condition)                                                \
 	do {                                                            \
@@ -47,11 +58,6 @@ struct hook_stats {
 	uint64_t invocations;
 	uint64_t skipped;
 	uint64_t traps;
-};
-
-struct program_stats {
-	uint64_t counter;
-	uint64_t invocations;
 };
 
 static uint64_t getpid_hook;
@@ -78,9 +84,51 @@ static struct hook_stats hook_stats(uint64_t hook_id, uint32_t phase)
 
 static uint64_t program_counter(void)
 {
-	struct program_stats stats;
+	uint64_t stats = 0;
 	CHECK(rsm(RSM_READ_STATS, (uintptr_t)&stats, 0) == 0);
-	return stats.counter;
+	return stats;
+}
+
+// Replaces the module's byte log with an empty one, so a check can compare the
+// events it caused against the whole log instead of a suffix of it. Any write
+// clears; the bytes written are ignored.
+static void clear_log(void)
+{
+	int log = open("/proc/rsm/log", O_WRONLY);
+	CHECK(log >= 0);
+	char byte = '\n';
+	CHECK(write(log, &byte, 1) == 1);
+	CHECK(close(log) == 0);
+}
+
+// Checks that the log holds exactly `count` repetitions of `pair` and nothing
+// else, which is what one entry-then-return event per call looks like.
+static void check_log_pairs(char entry, char ret, int count)
+{
+	char log[4096];
+	int fd = open("/proc/rsm/log", O_RDONLY);
+	CHECK(fd >= 0);
+	ssize_t length = read(fd, log, sizeof(log));
+	CHECK(length >= 0 && close(fd) == 0);
+	CHECK(length == (ssize_t)count * 2);
+	for (int index = 0; index < count; index++) {
+		CHECK(log[index * 2] == entry);
+		CHECK(log[index * 2 + 1] == ret);
+	}
+}
+
+// Returns whether the log has the byte sequence its caller expects, so a check
+// that only cares about one phase can still be explicit about the letters.
+static void check_log_filled(char letter, int count)
+{
+	char log[4096];
+	int fd = open("/proc/rsm/log", O_RDONLY);
+	CHECK(fd >= 0);
+	ssize_t length = read(fd, log, sizeof(log));
+	CHECK(length >= 0 && close(fd) == 0);
+	CHECK(length == (ssize_t)count);
+	for (int index = 0; index < count; index++)
+		CHECK(log[index] == letter);
 }
 
 static void cleanup(void)
@@ -172,6 +220,7 @@ static void check_getpid_hooks(void)
 	CHECK(rsm(RSM_ATTACH_HOOK, getpid_hook, HOOK_RETURN) == 0);
 	struct hook_stats entry_before = hook_stats(getpid_hook, HOOK_ENTRY);
 	struct hook_stats return_before = hook_stats(getpid_hook, HOOK_RETURN);
+	clear_log();
 	uint64_t counter_before = program_counter();
 	for (int index = 0; index < CONTROLLED_CALLS; index++)
 		CHECK(syscall(SYS_getpid) > 0);
@@ -185,11 +234,14 @@ static void check_getpid_hooks(void)
 	CHECK(return_after.skipped == return_before.skipped);
 	CHECK(entry_after.traps == entry_before.traps);
 	CHECK(return_after.traps == return_before.traps);
-	CHECK(program_counter() - counter_before == CONTROLLED_CALLS);
+	// Both phases ran, so the module saw two events per call.
+	CHECK(program_counter() - counter_before == 2 * CONTROLLED_CALLS);
+	check_log_pairs('E', 'R', CONTROLLED_CALLS);
 	CHECK(rsm(RSM_DETACH_HOOK, getpid_hook, HOOK_ENTRY) == 0);
 	CHECK(rsm(RSM_DETACH_HOOK, getpid_hook, HOOK_RETURN) == 0);
 	entry_before = hook_stats(getpid_hook, HOOK_ENTRY);
 	return_before = hook_stats(getpid_hook, HOOK_RETURN);
+	clear_log();
 	counter_before = program_counter();
 	for (int index = 0; index < CONTROLLED_CALLS; index++)
 		CHECK(syscall(SYS_getpid) > 0);
@@ -198,6 +250,7 @@ static void check_getpid_hooks(void)
 	CHECK(entry_after.invocations == entry_before.invocations);
 	CHECK(return_after.invocations == return_before.invocations);
 	CHECK(program_counter() == counter_before);
+	check_log_filled('E', 0);
 	puts("PASS: independent entry/return hooks execute RSM and detach stops new calls");
 }
 
@@ -221,7 +274,7 @@ static void check_error_return(void)
 	      CONTROLLED_CALLS);
 	CHECK(entry_after.traps == entry_before.traps);
 	CHECK(return_after.traps == return_before.traps);
-	CHECK(program_counter() - counter_before == CONTROLLED_CALLS);
+	CHECK(program_counter() - counter_before == 2 * CONTROLLED_CALLS);
 	CHECK(rsm(RSM_DETACH_HOOK, read_hook, HOOK_ENTRY) == 0);
 	CHECK(rsm(RSM_DETACH_HOOK, read_hook, HOOK_RETURN) == 0);
 	puts("PASS: early error propagation fires normal-return hooks and preserves errno");
@@ -329,73 +382,36 @@ static void check_legacy_attachment(void)
 	uint64_t after = program_counter();
 	CHECK(rsm(RSM_DETACH, 0, 0) == 0);
 	CHECK(after - before >= CONTROLLED_CALLS);
-	puts("PASS: legacy syscall attachment still executes the verified artifact");
+	puts("PASS: legacy syscall attachment still executes the loaded module");
 }
 
-static void check_v2_observer(const char *path)
+// Loads the module the hook checks attach. A missing file is a build mistake, not
+// a runtime condition: the image is supposed to carry what `make rsm-modules`
+// produced, so say which command makes one instead of testing something else.
+static void load_module(void)
 {
-	FILE *file = fopen(path, "rb");
-	CHECK(file != NULL && fseek(file, 0, SEEK_END) == 0);
-	long size = ftell(file);
-	CHECK(size >= 12 && fseek(file, 0, SEEK_SET) == 0);
-	unsigned char *artifact = malloc(size);
-	CHECK(artifact != NULL);
-	CHECK(fread(artifact, 1, size, file) == (size_t)size);
-	CHECK(fclose(file) == 0);
-	CHECK(memcmp(artifact, "RSMPIC\0\0\2\0\0\0", 12) == 0);
-	CHECK(rsm(RSM_LOAD, (uintptr_t)artifact, size) == 0);
-	free(artifact);
-
-	int log = open("/proc/rsm/log", O_WRONLY);
-	CHECK(log >= 0 && write(log, "\n", 1) >= 0 && close(log) == 0);
-	struct hook_stats entry = hook_stats(read_hook, HOOK_ENTRY);
-	struct hook_stats ret = hook_stats(read_hook, HOOK_RETURN);
-	uint64_t counter = program_counter();
-	CHECK(rsm(RSM_ATTACH_HOOK, read_hook, HOOK_ENTRY) == 0);
-	CHECK(rsm(RSM_ATTACH_HOOK, read_hook, HOOK_RETURN) == 0);
-	char byte;
-	errno = 0;
-	CHECK(syscall(SYS_read, -1, &byte, 1) == -1 && errno == EBADF);
-	CHECK(rsm(RSM_DETACH_HOOK, read_hook, HOOK_RETURN) == 0);
-	CHECK(rsm(RSM_DETACH_HOOK, read_hook, HOOK_ENTRY) == 0);
-	struct hook_stats after_entry = hook_stats(read_hook, HOOK_ENTRY);
-	struct hook_stats after_ret = hook_stats(read_hook, HOOK_RETURN);
-	CHECK(after_entry.invocations == entry.invocations + 1);
-	CHECK(after_ret.invocations == ret.invocations + 1);
-	CHECK(after_entry.skipped == entry.skipped &&
-	      after_entry.traps == entry.traps);
-	CHECK(after_ret.skipped == ret.skipped && after_ret.traps == ret.traps);
-	CHECK(program_counter() == counter + 1);
-
-	// The observer emits these literals only for the expected phase and payload.
-	static const char expected[] = "rsm-v2-entry\nrsm-v2-return\n";
-	char messages[sizeof(expected)];
-	file = fopen("/proc/rsm/log", "r");
-	CHECK(file != NULL);
-	CHECK(fread(messages, 1, sizeof(messages), file) ==
-	      sizeof(expected) - 1);
-	CHECK(!ferror(file) &&
-	      memcmp(messages, expected, sizeof(expected) - 1) == 0);
-	CHECK(fclose(file) == 0);
-	printf("FUNCTION_HOOKS_V2_OBSERVER_PASS: %ld bytes, rsm-v2-entry + rsm-v2-return, entry=1 return=1 counter_delta=1\n",
-	       size);
+	static char module[64 * 1024];
+	int fd = open(MODULE_PATH, O_RDONLY);
+	if (fd < 0) {
+		perror("open " MODULE_PATH " (run `make rsm-modules`)");
+		exit(EXIT_FAILURE);
+	}
+	ssize_t length = read(fd, module, sizeof(module));
+	CHECK(length > 0 && close(fd) == 0);
+	CHECK(rsm(RSM_LOAD, (uintptr_t)module, (size_t)length) == 0);
 }
 
-int main(int argc, char *argv[])
+int main(void)
 {
-	CHECK(argc == 1 || argc == 2);
 	CHECK(atexit(cleanup) == 0);
 	discover_hooks();
-	CHECK(rsm(RSM_LOAD, (uintptr_t)syscall_bench_artifact,
-		  sizeof(syscall_bench_artifact)) == 0);
+	load_module();
 	check_management_errors();
 	check_getpid_hooks();
 	check_error_return();
 	check_concurrent_detach();
 	check_pending_return_generation();
 	check_legacy_attachment();
-	if (argc == 2)
-		check_v2_observer(argv[1]);
 	puts("FUNCTION_HOOKS_TEST_PASS");
 	return 0;
 }

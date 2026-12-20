@@ -28,7 +28,6 @@ impl ProcFileOps for RsmStatsFileOps {
         let mut printer = VmPrinter::new_skip(writer, offset);
         let stats = read_stats();
         writeln!(printer, "counter={}", stats.counter)?;
-        writeln!(printer, "invocations={}", stats.invocations)?;
         writeln!(printer, "load_ns={}", load_nanoseconds())?;
         Ok(printer.bytes_written())
     }

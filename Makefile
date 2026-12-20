@@ -351,6 +351,7 @@ RSM_MODULE_ENV := $(if $(RSM_MODULE_TARGET_DIR),CARGO_TARGET_DIR=$(RSM_MODULE_TA
 # The modules the regression tests load, as `<example>:<file stem>`. The stem is
 # what a test opens, so it is part of the interface between the two halves.
 RSM_MODULE_EXAMPLES := \
+	rsm-function-hook:function-hook \
 	rsm-observer:observer \
 	rsm-syscall-bench:syscall-bench
 

@@ -2,13 +2,14 @@
 
 //! RSM kernel extension subsystem.
 //!
-//! Loads externally verified RSM artifacts, manages syscall and function-hook
-//! attachments, and exposes counters and program-owned state to userspace.
+//! Loads RSM modules — which this kernel decodes, verifies and compiles — manages
+//! syscall and function-hook attachments, and exposes what a loaded module reports
+//! to userspace.
 
 use core::sync::atomic::{AtomicU64, Ordering};
 
 use aster_rsm::{
-    KernelModule, ModuleError, RsmError, RsmProgram, StateError,
+    KernelModule, ModuleError,
     hooks::{self, HookError, Phase},
 };
 
@@ -19,37 +20,16 @@ use crate::{
     security::lsm::hooks as lsm_hooks,
 };
 
-/// Maximum accepted artifact size, guarding against oversized user buffers.
-const MAX_ARTIFACT_BYTES: usize = 1024 * 1024;
-
-/// What a successful `LOAD` left behind.
+/// Maximum accepted module size, guarding against oversized user buffers.
 ///
-/// Both forms are accepted for now. An *artifact* was placed and relocated by the
-/// adapter, under the obligation that a trusted producer verified it offline; a
-/// *module* is decoded, verified and compiled here, so the kernel is the one that
-/// admits it. The payload is told apart by its header, not by a flag: an artifact
-/// starts with the adapter's magic, a module with the codec's.
-enum Loaded {
-    Artifact(Arc<RsmProgram>),
-    Module(Arc<KernelModule>),
-}
-
-impl Loaded {
-    /// Returns the host counter the program reports in its statistics.
-    fn counter(&self) -> u64 {
-        match self {
-            Self::Artifact(program) => program.counter(),
-            Self::Module(module) => u64::from(module.calls32()),
-        }
-    }
-}
+/// Decoding, verification and compilation all scale with the input, so the bound is
+/// what keeps a load from becoming an unbounded amount of work inside the kernel.
+const MAX_MODULE_BYTES: usize = 1024 * 1024;
 
 /// The loaded program, replaced by each successful `LOAD`.
-static PROGRAM: RwLock<Option<Arc<Loaded>>> = RwLock::new(None);
+static PROGRAM: RwLock<Option<Arc<KernelModule>>> = RwLock::new(None);
 /// The program attached to the system-call entry, if any.
-static ATTACHED: RwLock<Option<Arc<Loaded>>> = RwLock::new(None);
-/// Total number of invocations of the attached program.
-static INVOCATIONS: AtomicU64 = AtomicU64::new(0);
+static ATTACHED: RwLock<Option<Arc<KernelModule>>> = RwLock::new(None);
 
 /// How long the last successful load took, in nanoseconds.
 ///
@@ -66,17 +46,9 @@ static LOAD_NANOSECONDS: AtomicU64 = AtomicU64::new(0);
 pub(crate) fn observe(nr: u64, args: &[u64; 6]) {
     let program = ATTACHED.read().as_ref().cloned();
     if let Some(program) = program {
-        INVOCATIONS.fetch_add(1, Ordering::Relaxed);
-        match program.as_ref() {
-            Loaded::Artifact(artifact) => {
-                artifact.observe(nr, args);
-            }
-            // The module's entry takes the number alone; its own failures are the
-            // module's problem, and the observation path does not retry them.
-            Loaded::Module(module) => {
-                module.observe_syscall(nr, args);
-            }
-        }
+        // The module's own failures are the module's problem; the observation path
+        // reports them and does not retry.
+        program.observe_syscall(nr, args);
     }
 }
 
@@ -111,17 +83,15 @@ enum RsmCmd {
     DetachHook = 5,
     /// Reads a generated function phase's cumulative statistics.
     ReadHookStats = 6,
-    /// Reads one word of a named allocation belonging to the loaded program.
-    ReadStateWord = 7,
     /// Releases the loaded program once attachments and active users have drained.
     Unload = 8,
 }
 
 /// Dispatches the multiplexed `SYS_RSM` command.
 ///
-/// `arg1` and `arg2` are interpreted per command: `Load` reads an artifact of
-/// `arg2` bytes from the user buffer `arg1`, `ReadStats` writes to the user
-/// buffer `arg1`, and `Attach`/`Detach` ignore both.
+/// `arg1` and `arg2` are interpreted per command: `Load` reads a module of `arg2`
+/// bytes from the user buffer `arg1`, `ReadStats` writes to the user buffer `arg1`,
+/// and `Attach`/`Detach` ignore both.
 pub(super) fn sys_rsm(cmd: u32, arg1: Vaddr, arg2: usize, ctx: &Context) -> Result<SyscallReturn> {
     match RsmCmd::try_from(cmd)? {
         RsmCmd::Load => rsm_load(arg1, arg2, ctx),
@@ -131,7 +101,6 @@ pub(super) fn sys_rsm(cmd: u32, arg1: Vaddr, arg2: usize, ctx: &Context) -> Resu
         RsmCmd::AttachHook => rsm_attach_hook(arg1 as u64, arg2 as u64, ctx),
         RsmCmd::DetachHook => rsm_detach_hook(arg1 as u64, arg2 as u64, ctx),
         RsmCmd::ReadHookStats => rsm_read_hook_stats(arg1, ctx),
-        RsmCmd::ReadStateWord => rsm_read_state_word(arg1, ctx),
         RsmCmd::Unload => rsm_unload(ctx),
     }
 }
@@ -146,13 +115,7 @@ fn rsm_attach_hook(id: u64, phase: u64, ctx: &Context) -> Result<SyscallReturn> 
         .as_ref()
         .cloned()
         .ok_or_else(|| Error::new(Errno::ENOENT))?;
-    let Loaded::Artifact(artifact) = program.as_ref() else {
-        // A module is verified against the host table, not against the artifact's
-        // helper ABI, so the function-hook entry points it would need do not exist
-        // yet. Refusing the request is the honest answer.
-        return_errno_with_message!(Errno::EOPNOTSUPP, "a loaded module has no hook entries");
-    };
-    hooks::attach(id, phase, Arc::clone(artifact)).map_err(hook_error)?;
+    hooks::attach(id, phase, program as Arc<dyn hooks::Observer>).map_err(hook_error)?;
     Ok(SyscallReturn::Return(0))
 }
 
@@ -211,45 +174,6 @@ struct RsmHookStats {
     traps: u64,
 }
 
-/// A key and word index in the current program's named storage.
-#[repr(C)]
-#[derive(Clone, Copy, Pod)]
-struct RsmStateWord {
-    key: u64,
-    index: u64,
-    value: u64,
-}
-
-fn rsm_read_state_word(address: Vaddr, ctx: &Context) -> Result<SyscallReturn> {
-    require_rsm_capability(ctx)?;
-    let user_space = ctx.user_space();
-    let mut request = user_space
-        .reader(address, size_of::<RsmStateWord>())?
-        .read_val::<RsmStateWord>()?;
-    let program = PROGRAM
-        .read()
-        .as_ref()
-        .cloned()
-        .ok_or_else(|| Error::new(Errno::ENOENT))?;
-    let Loaded::Artifact(artifact) = program.as_ref() else {
-        // A module's named storage is the map capability, which is not wired yet, so
-        // there is nothing to read rather than a zero to hand back.
-        return_errno_with_message!(Errno::EOPNOTSUPP, "a loaded module has no named state");
-    };
-    request.value = artifact
-        .read_state_word(request.key, request.index)
-        .map_err(|error| {
-            Error::new(match error {
-                StateError::Missing => Errno::ENOENT,
-                StateError::OutOfBounds => Errno::EINVAL,
-            })
-        })?;
-    user_space
-        .writer(address, size_of::<RsmStateWord>())?
-        .write_val(&request)?;
-    Ok(SyscallReturn::Return(0))
-}
-
 fn rsm_unload(ctx: &Context) -> Result<SyscallReturn> {
     require_rsm_capability(ctx)?;
     let program = {
@@ -266,46 +190,37 @@ fn rsm_unload(ctx: &Context) -> Result<SyscallReturn> {
     Ok(SyscallReturn::Return(0))
 }
 
-/// Loads an artifact from a user buffer and stores it as the loaded program.
+/// Loads a module from a user buffer and stores it as the loaded program.
+///
+/// Copying the bytes out first is what lets the pipeline run without holding the
+/// caller's address space, and the copy is why the size bound applies before
+/// anything else happens.
 fn rsm_load(user_buf_ptr: Vaddr, user_buf_len: usize, ctx: &Context) -> Result<SyscallReturn> {
     require_rsm_capability(ctx)?;
 
-    if user_buf_len > MAX_ARTIFACT_BYTES {
-        return_errno_with_message!(Errno::EINVAL, "artifact is too large");
+    if user_buf_len > MAX_MODULE_BYTES {
+        return_errno_with_message!(Errno::EINVAL, "module is too large");
     }
     let mut bytes = vec![0u8; user_buf_len];
     let user_space = ctx.user_space();
     let mut reader = user_space.reader(user_buf_ptr, user_buf_len)?;
     reader.read_fallible(&mut VmWriter::from(bytes.as_mut_slice()))?;
 
-    // An artifact is a payload someone else verified; a module is one this kernel
-    // verifies. The header says which, and the two paths share nothing else.
     let started = ostd::mm::jit_host::monotonic_nanoseconds();
-    let program = if aster_rsm::is_artifact(&bytes) {
-        Loaded::Artifact(Arc::new(RsmProgram::load(&bytes).map_err(|error| {
-            warn!("failed to load RSM program: {error:?}");
-            Error::new(match error {
-                RsmError::Ostd(ostd::Error::NoMemory) => Errno::ENOMEM,
-                _ => Errno::EINVAL,
-            })
-        })?))
-    } else {
-        Loaded::Module(Arc::new(KernelModule::load(&bytes).map_err(|error| {
-            warn!("failed to load RSM module: {error:?}");
-            Error::new(match error {
-                ModuleError::Stack => Errno::ENOMEM,
-                ModuleError::MissingEntry => Errno::ENOENT,
-                _ => Errno::EINVAL,
-            })
-        })?))
-    };
+    let module = KernelModule::load(&bytes).map_err(|error| {
+        warn!("failed to load RSM module: {error:?}");
+        Error::new(match error {
+            ModuleError::Stack => Errno::ENOMEM,
+            ModuleError::MissingEntry => Errno::ENOENT,
+            _ => Errno::EINVAL,
+        })
+    })?;
     LOAD_NANOSECONDS.store(
         ostd::mm::jit_host::monotonic_nanoseconds().saturating_sub(started),
         Ordering::Relaxed,
     );
 
-    let program = Arc::new(program);
-    let previous = PROGRAM.write().replace(program);
+    let previous = PROGRAM.write().replace(Arc::new(module));
     drop(previous);
     Ok(SyscallReturn::Return(0))
 }
@@ -331,13 +246,10 @@ fn rsm_detach(ctx: &Context) -> Result<SyscallReturn> {
 
     let detached = ATTACHED.write().take();
     drop(detached);
-    // Reclaim the per-attachment invocation count now that the plugin's
-    // lifecycle has ended, so the next attachment starts from zero.
-    INVOCATIONS.store(0, Ordering::Relaxed);
     Ok(SyscallReturn::Return(0))
 }
 
-/// Copies the counter and invocation statistics to the user buffer.
+/// Copies the counter to the user buffer.
 fn rsm_read_stats(user_buf_ptr: Vaddr, ctx: &Context) -> Result<SyscallReturn> {
     let stats = read_stats();
     let user_space = ctx.user_space();
@@ -356,24 +268,20 @@ fn rsm_read_stats(user_buf_ptr: Vaddr, ctx: &Context) -> Result<SyscallReturn> {
 pub(crate) fn read_stats() -> RsmStats {
     let attached = ATTACHED.read().as_ref().cloned();
     let counter = match attached {
-        Some(program) => program.counter(),
+        Some(module) => u64::from(module.calls32()),
         None => PROGRAM
             .read()
             .as_ref()
-            .map_or(0, |program| program.counter()),
+            .map_or(0, |module| u64::from(module.calls32())),
     };
-    RsmStats {
-        counter,
-        invocations: INVOCATIONS.load(Ordering::Relaxed),
-    }
+    RsmStats { counter }
 }
 
 /// Returns how long the last successful load took, in nanoseconds.
 ///
-/// This is the one cost the module path has that placing artifact bytes does not:
-/// the kernel does the decode, the verification, the linking and the compilation
-/// itself. It is paid once per load, so it is reported beside the invocation
-/// statistics rather than inside them.
+/// The kernel does the decode, the verification, the linking and the compilation
+/// itself. That is paid once per load, so it is reported beside the counter — which
+/// is a per-event total — rather than mixed into it.
 pub(crate) fn load_nanoseconds() -> u64 {
     LOAD_NANOSECONDS.load(Ordering::Relaxed)
 }
@@ -383,5 +291,4 @@ pub(crate) fn load_nanoseconds() -> u64 {
 #[derive(Clone, Copy, Pod)]
 pub(crate) struct RsmStats {
     pub(crate) counter: u64,
-    pub(crate) invocations: u64,
 }

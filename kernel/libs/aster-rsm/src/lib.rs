@@ -1,46 +1,32 @@
 // SPDX-License-Identifier: MPL-2.0
 
-//! RSM kernel runtime adapter.
+//! RSM in the kernel: the modules this kernel verifies, compiles and invokes.
 //!
-//! Decodes the relocatable machine-code artifact produced by the RSM toolchain
-//! and applies its relocations, so the upper kernel can place verified code
-//! into an OSTD [`NativeProgram`] and call it at the system-call entry.
+//! A module arrives as `.rsm` bytes and nothing about it is trusted except the
+//! format. [`KernelModule`] decodes it, verifies it against the same host table the
+//! emitter uses, links it against the capabilities the kernel declares, and
+//! compiles it — all here, at load time.
+//!
+//! The compiled code is reached two ways. The system-call entry invokes the module
+//! once per observed call ([`KernelModule::observe_syscall`]); [`hooks`] is the
+//! other, where an instrumented kernel function hands its event to whatever program
+//! is attached to it.
 //!
 //! # Trust boundary
 //!
-//! OSTD implements the native entry and the Rssembly helper trampoline in
-//! `ostd::mm::callback::rsm`. OSTD decodes the native ABI slots and validates
-//! buffer ranges. The adapter invokes the entry under the existing requirement
-//! that a trusted producer verified the artifact offline.
+//! The verifier decides what a module may do, and the helper table decided what it
+//! can reach before it ran. OSTD is what publishes the compiled code and refuses to
+//! enter an address it did not publish, which is the one check that does not depend
+//! on the verifier being right.
 
 #![no_std]
+#![forbid(unsafe_code)]
 
 extern crate alloc;
 
-pub mod abi;
-pub mod artifact;
 pub mod hooks;
 #[cfg(feature = "ostd")]
 pub mod module;
-#[cfg(feature = "ostd")]
-pub mod program;
-pub mod reloc;
-#[cfg(any(feature = "ostd", test))]
-mod state;
-#[cfg(feature = "ostd")]
-pub mod trampoline;
 
-pub use abi::{AbiScalar, ExecContext, NativeEntry, TrapRecord};
-pub use artifact::{
-    Artifact, DecodeError, Entry, INTERFACE_VERSION, RelocKind, RelocTarget, Relocation,
-    is_artifact,
-};
 #[cfg(feature = "ostd")]
 pub use module::{KernelModule, KernelPlatform, ModuleError};
-#[cfg(feature = "ostd")]
-pub use program::{RsmError, RsmProgram};
-pub use reloc::{RelocateError, apply_relocations};
-#[cfg(any(feature = "ostd", test))]
-pub use state::StateError;
-#[cfg(feature = "ostd")]
-pub use trampoline::HostInvocation;

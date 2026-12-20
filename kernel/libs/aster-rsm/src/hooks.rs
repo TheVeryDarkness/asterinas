@@ -12,7 +12,10 @@
 //! Observers receive seven `u64` slots: hook ID, [`Phase`], invocation ID, and
 //! four payload values described by the hook's fields.
 //! Return events describe normal returns only; dropping an invocation does not emit an event.
-//! The native execution trust boundary is the existing `RsmProgram` loader.
+//! What runs is a [`Observer`]: an artifact placed from bytes someone else
+//! verified, or a module this kernel verified and compiled itself. The hook layer
+//! decides when to call and how much kernel stack the call may have; which of the
+//! two kinds answers is not its business.
 //! Builds without the `ostd` feature expose only descriptors and discovery.
 
 #![deny(unsafe_code)]
@@ -29,15 +32,34 @@ use ostd::{
     task::{self, Task, atomic_mode},
 };
 
-#[cfg(feature = "ostd")]
-use crate::RsmProgram;
-
 /// The maximum number of scalar values carried by one event.
 pub const MAX_PAYLOAD_VALUES: usize = 4;
 
 /// Stack retained for dispatch frames between the headroom check and native entry.
 #[cfg(feature = "ostd")]
 const NATIVE_DISPATCH_RESERVE_BYTES: usize = 16 * 1024;
+
+/// A program a function hook can invoke.
+///
+/// The two kinds a hook can run differ in where their code came from — bytes
+/// someone else verified and placed, or a module this kernel verified and
+/// compiled — and in nothing the hook layer can observe: both take the same seven
+/// words and answer with the same status word.
+#[cfg(feature = "ostd")]
+pub trait Observer: Send + Sync {
+    /// Machine stack one invocation uses, or zero when the program states none.
+    ///
+    /// The hook reserves this much on top of its own dispatch frames before it
+    /// calls, because an invocation that cannot fit is skipped rather than run on
+    /// a stack it can overflow.
+    fn native_stack_bytes(&self) -> usize;
+
+    /// Delivers one event and returns the program's status.
+    ///
+    /// `args` carries the six values an event has besides the hook identifier: the
+    /// phase, the invocation identifier, and four payload slots.
+    fn observe(&self, hook: u64, args: &[u64; 6]) -> u32;
+}
 
 /// A copied scalar's name and source-level type.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -102,7 +124,7 @@ pub struct Hook {
     entry_fields: &'static [Field],
     return_fields: &'static [Field],
     #[cfg(feature = "ostd")]
-    state: RwLock<Attachments<RsmProgram>>,
+    state: RwLock<Attachments<dyn Observer>>,
     #[cfg(feature = "ostd")]
     enabled: AtomicU8,
     #[cfg(feature = "ostd")]
@@ -225,19 +247,19 @@ const fn hook_id(name: &str) -> u64 {
 }
 
 #[cfg(any(feature = "ostd", test))]
-struct Attachments<P> {
+struct Attachments<P: ?Sized> {
     phases: [Option<Attachment<P>>; 2],
     last_generation: u64,
 }
 
 #[cfg(any(feature = "ostd", test))]
-struct Attachment<P> {
+struct Attachment<P: ?Sized> {
     program: Arc<P>,
     generation: u64,
 }
 
 #[cfg(any(feature = "ostd", test))]
-impl<P> Attachments<P> {
+impl<P: ?Sized> Attachments<P> {
     const fn new() -> Self {
         Self {
             phases: [None, None],
@@ -331,7 +353,7 @@ static NEXT_INVOCATION_ID: AtomicU64 = AtomicU64::new(1);
 #[cfg(feature = "ostd")]
 impl Hook {
     /// Attaches a program to a vacant phase.
-    pub fn attach(&self, phase: Phase, program: Arc<RsmProgram>) -> Result<(), HookError> {
+    pub fn attach(&self, phase: Phase, program: Arc<dyn Observer>) -> Result<(), HookError> {
         let mut state = self.state.write();
         state.attach(phase, &program)?;
         self.enabled.fetch_or(phase.mask(), Ordering::Release);
@@ -433,7 +455,7 @@ impl Hook {
         &self,
         phase: Phase,
         invocation_id: u64,
-        program: &RsmProgram,
+        program: &Arc<dyn Observer>,
         payload: [u64; MAX_PAYLOAD_VALUES],
     ) {
         let counters = &self.stats[phase as usize];
@@ -525,7 +547,7 @@ impl Invocation {
 
 /// Attaches a program to an unambiguous catalog entry.
 #[cfg(feature = "ostd")]
-pub fn attach(id: u64, phase: Phase, program: Arc<RsmProgram>) -> Result<(), HookError> {
+pub fn attach(id: u64, phase: Phase, program: Arc<dyn Observer>) -> Result<(), HookError> {
     find(id)?.attach(phase, program)
 }
 

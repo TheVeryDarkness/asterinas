@@ -393,7 +393,6 @@ dependencies = [
  "rsm-abi",
  "rsm-core",
  "rsm-jit",
- "rsm-verifier",
 ]
 
 [[package]]

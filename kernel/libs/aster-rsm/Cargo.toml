@@ -11,14 +11,12 @@ ostd = { workspace = true, optional = true }
 
 rsm-abi.workspace = true
 rsm-core.workspace = true
-# rsm-interpreter.workspace = true
-rsm-verifier.workspace = true
 rsm-jit.workspace = true
 
 [features]
-# The `ostd` feature enables the program loader and trampoline, which place and
-# invoke code through OSTD. The pure decoding and relocation logic stays
-# `ostd`-free so it can be unit-tested on the host with `--no-default-features`.
+# The `ostd` feature enables the module loader, which verifies, compiles and
+# invokes through OSTD. Without it only the hook catalog and its descriptors are
+# built, which is what lets the descriptor half be checked on the host.
 default = ["ostd"]
 ostd = ["dep:ostd"]
 

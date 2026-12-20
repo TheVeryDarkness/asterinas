@@ -229,6 +229,29 @@ impl KernelModule {
     }
 }
 
+impl crate::hooks::Observer for KernelModule {
+    fn native_stack_bytes(&self) -> usize {
+        KernelModule::native_stack_bytes(self).unwrap_or(0)
+    }
+
+    fn observe(&self, hook: u64, args: &[u64; 6]) -> u32 {
+        let [phase, invocation, first, second, third, fourth] = *args;
+        // A hook event is the same seven words the entry declares, so the payload
+        // is passed through unchanged. The headroom the hook checked is the kernel
+        // stack's; what it hands the engine is this entry's own peak, which the
+        // hook already added its dispatch reserve to.
+        let bound = KernelModule::native_stack_bytes(self).unwrap_or(0).max(1);
+        KernelModule::observe(
+            self,
+            hook,
+            phase,
+            invocation,
+            [first, second, third, fourth],
+            bound,
+        )
+    }
+}
+
 /// Builds the registry of capabilities a loaded module may call.
 ///
 /// The *signatures* come from [`standard_host_config`], the same table the emitter and
